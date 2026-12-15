@@ -116,3 +116,9 @@ then.ok = false
 then.error_code = "262008"
 then.category = "invalid_input"
 then.text_output = "2026-07-01T14:00:00+02:00"
+
+[approval]
+behavior_ref = "dr2b:663ace85ad30"
+assurance_ref = "dr2a:8d9c6f826e9b"
+by = "Lukasz Radkiewicz"
+at = 2026-12-15T17:57:24Z
