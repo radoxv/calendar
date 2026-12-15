@@ -1,0 +1,118 @@
+drift = "0.3"
+id = "calendar-core"
+intent = "Verify SHA-256 verified ZoneTable construction, canonical RTZ1 decode/encode, half-open [from_utc, until_utc) horizon enforcement, O(log T) offset_at_utc lookup, negative epochs, in_zone non-minute rejection, and fail-closed validation in root module calendar."
+
+[use]
+profile = "calendar-api@1"
+
+[scope]
+surface = "calendar"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["calendar.v", "zone.v", "format.v", "calendar_test.v", "calendar_laws_test.v"]
+
+[cases.zone-zero-value-uninitialized-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_zero_uninitialized"
+then.ok = false
+then.error_code = "262007"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.zone-open-rome-2026-sha256-verified]
+at = ["unit"]
+writes = []
+when.operation = "zone_open_rome_2026"
+when.text_arg = "89ab5d144eabcd7258e133f16af2b6a382bcaa07b71c12ca5260defad0b45e06"
+then.ok = true
+then.error_code = ""
+then.int_output = 3600
+then.int_secondary = 7200
+then.text_output = "Europe/Rome@2026a"
+then.bool_output = true
+
+[cases.zone-open-lord-howe-2026-30min-dst]
+at = ["unit"]
+writes = []
+when.operation = "zone_open_lord_howe_2026"
+when.text_arg = "c71669194de5ed7954bffe8a4e5ebfd960909a0f1489c753ab9f45050ff58673"
+then.ok = true
+then.error_code = ""
+then.int_output = 37800
+then.int_secondary = 39600
+then.text_output = "Australia/Lord_Howe@2026a"
+
+[cases.zone-horizon-half-open-expiration]
+at = ["unit"]
+writes = []
+when.operation = "zone_horizon_expiration"
+when.int_input = 1767225600
+when.int_arg = 1798761600
+then.ok = false
+then.error_code = "262002"
+then.category = "not_found"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.zone-open-corrupted-digest-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_corrupted_digest"
+then.ok = false
+then.error_code = "262005"
+then.category = "corrupt"
+then.bool_output = true
+
+[cases.zone-open-excess-transitions-and-malformed-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_limit_and_malformed"
+when.int_limit = 1
+then.ok = false
+then.error_code = "262006"
+then.category = "limit_exceeded"
+then.bool_output = true
+
+[cases.zone-invalid-horizon-and-metadata-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_invalid_horizon_meta"
+then.ok = false
+then.error_code = "262003"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.zone-invalid-transitions-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_invalid_transitions"
+then.ok = false
+then.error_code = "262004"
+then.category = "invalid_input"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.zone-negative-epoch-and-transition-at-from-utc]
+at = ["unit"]
+writes = []
+when.operation = "zone_negative_epoch"
+when.int_input = -86400
+when.int_arg = -3600
+then.ok = true
+then.error_code = ""
+then.int_output = 3600
+then.int_secondary = -18000
+
+[cases.zone-in-zone-and-non-minute-offset-rejected]
+at = ["unit"]
+writes = []
+when.operation = "zone_in_zone_non_minute"
+when.int_input = 2998
+then.ok = false
+then.error_code = "262008"
+then.category = "invalid_input"
+then.text_output = "2026-07-01T14:00:00+02:00"

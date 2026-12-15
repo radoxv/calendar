@@ -1,0 +1,158 @@
+drift = "0.3"
+id = "calendar-cron"
+intent = "Verify horizon-bounded DST-aware civil cron compilation, 2026 Rome and Lord Howe DST oracles, half-open Horizon enforcement, non-minute offset rejection, max_candidates search bounding on matching and impossible crons, negative epochs, and two-edition first_divergence reporting in calendar.cron."
+
+[use]
+profile = "calendar-api@1"
+
+[scope]
+surface = "calendar.cron"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["cron/**"]
+
+[cases.cron-uninitialized-zone-and-schedule-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cron_uninitialized"
+then.ok = false
+then.error_code = "262007"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.cron-invalid-horizon-policy-and-limits-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cron_invalid_compile"
+then.ok = false
+then.error_code = "262106"
+then.category = "invalid_input"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.cron-non-minute-offset-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cron_non_minute_offset"
+when.int_input = 2998
+then.ok = false
+then.error_code = "262008"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.cron-rome-2026-spring-forward-gap]
+at = ["unit"]
+writes = []
+when.operation = "cron_rome_spring_gap"
+when.text_arg = "30 2 29 3 *"
+when.text_extra = "2026-03-29T00:00:00Z"
+then.ok = true
+then.error_code = ""
+then.int_output = 1774747800
+then.int_secondary = 120
+then.text_output = "2026-03-29T03:30:00+02:00"
+then.bool_output = true
+
+[cases.cron-rome-2026-fall-back-ambiguous-first]
+at = ["unit"]
+writes = []
+when.operation = "cron_rome_fall_ambiguous"
+when.text_arg = "30 2 25 10 *"
+when.text_extra = "2026-10-25T00:00:00Z"
+then.ok = true
+then.error_code = ""
+then.int_output = 1792888200
+then.int_secondary = 120
+then.text_output = "2026-10-25T02:30:00+02:00"
+then.bool_output = true
+
+[cases.cron-lord-howe-2026-30min-spring-gap]
+at = ["unit"]
+writes = []
+when.operation = "cron_lord_howe_spring_gap"
+when.text_arg = "15 2 4 10 *"
+when.text_extra = "2026-10-03T15:00:00Z"
+then.ok = true
+then.error_code = ""
+then.int_output = 1791042300
+then.int_secondary = 660
+then.text_output = "2026-10-04T02:45:00+11:00"
+
+[cases.cron-horizon-exact-boundaries-and-until-utc-rejected]
+at = ["unit"]
+writes = []
+when.operation = "cron_horizon_boundaries"
+when.int_input = 1767225600
+when.int_arg = 1767229200
+then.ok = false
+then.error_code = "262002"
+then.category = "not_found"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.cron-max-candidates-one-interrupts-impossible-cron]
+at = ["unit"]
+writes = []
+when.operation = "cron_max_candidates_impossible"
+when.text_arg = "0 0 30 2 *"
+when.text_extra = "2026-01-01T00:00:00Z"
+when.int_limit = 1
+then.ok = false
+then.error_code = "262104"
+then.category = "limit_exceeded"
+
+[cases.cron-max-candidates-one-interrupts-matching-cron]
+at = ["unit"]
+writes = []
+when.operation = "cron_max_candidates_matching"
+when.text_arg = "15,30 2 29 3 *"
+when.text_extra = "2026-03-29T00:55:00Z"
+when.int_limit = 1
+then.ok = false
+then.error_code = "262104"
+then.category = "limit_exceeded"
+then.int_output = 1774746900
+then.bool_output = true
+
+[cases.cron-negative-epoch-and-leap-century]
+at = ["unit"]
+writes = []
+when.operation = "cron_neg_epoch_and_leap"
+when.int_input = -1800
+when.text_arg = "30 14 29 2 *"
+when.text_extra = "2096-02-29T14:30:00Z"
+then.ok = true
+then.error_code = ""
+then.int_output = 0
+then.text_output = "2104-02-29T14:30:00Z"
+
+[cases.cron-first-divergence-100-occurrences]
+at = ["unit"]
+writes = []
+when.operation = "cron_first_divergence_diff"
+when.text_arg = "0 9 * * *"
+when.text_extra = "2026-09-01T00:00:00Z"
+when.int_limit = 100
+then.ok = true
+then.error_code = ""
+then.int_output = 47
+then.int_secondary = 48
+then.text_output = "diverged"
+then.bool_output = true
+
+[cases.cron-first-divergence-agreement-and-horizon-exhaustion]
+at = ["unit"]
+writes = []
+when.operation = "cron_first_divergence_agree_exhaust"
+when.text_arg = "0 9 * * *"
+when.text_extra = "2026-09-01T00:00:00Z"
+when.int_limit = 100
+then.ok = true
+then.error_code = ""
+then.int_output = 100
+then.int_secondary = 5
+then.text_output = "horizon_exhausted"
+then.bool_output = true
