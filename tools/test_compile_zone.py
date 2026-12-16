@@ -354,6 +354,291 @@ class TestCompileZoneSynthetic(unittest.TestCase):
             self.assertEqual(len(dig_raw), 65)
             self.assertTrue(dig_raw.endswith(b'\n') and not dig_raw.endswith(b'\r\n'))
 
+    def test_v3_overlapping_and_zero_length_posix_rules(self) -> None:
+        # 1. Overlapping Northern v3 permanent DST: M1.1.0/-167,M12.5.0/167 -> constant -7200, 0 transitions.
+        v3_perm_dst = build_synthetic_tzif(
+            b'3',
+            [],
+            [(-10800, 0, '-03'), (-7200, 1, '-02')],
+            '<-03>3<-02>,M1.1.0/-167,M12.5.0/167',
+        )
+        c1 = cz.compile_tzif_bytes(v3_perm_dst, 'Test/V3PermDST', '2026a', utc_ts(2025, 12, 15), utc_ts(2027, 1, 15))
+        self.assertEqual(c1.initial_offset_sec, -7200)
+        self.assertEqual(len(c1.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'V3PermDST.tzif'
+            p.write_bytes(v3_perm_dst)
+            cz.verify_against_zoneinfo(p, c1)
+
+        # 2. Overlapping zero-based Julian 365 permanent DST across leap (2024) and non-leap (2025/2026).
+        n365_perm = build_synthetic_tzif(
+            b'3',
+            [],
+            [(3600, 0, '+01'), (7200, 1, '+02')],
+            '<+01>-1<+02>,0/0,365/25',
+        )
+        c2 = cz.compile_tzif_bytes(n365_perm, 'Test/N365Perm', '2026a', utc_ts(2023, 12, 25), utc_ts(2026, 6, 1))
+        self.assertEqual(c2.initial_offset_sec, 7200)
+        self.assertEqual(len(c2.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'N365Perm.tzif'
+            p.write_bytes(n365_perm)
+            cz.verify_against_zoneinfo(p, c2)
+
+        # 3. Overlapping Southern permanent STD: M12.5.0/167,M1.1.0/-167 -> constant -10800, 0 transitions.
+        v3_perm_std = build_synthetic_tzif(
+            b'3',
+            [],
+            [(-10800, 0, '-03'), (-7200, 1, '-02')],
+            '<-03>3<-02>,M12.5.0/167,M1.1.0/-167',
+        )
+        c3 = cz.compile_tzif_bytes(v3_perm_std, 'Test/V3PermSTD', '2026a', utc_ts(2025, 12, 15), utc_ts(2027, 1, 15))
+        self.assertEqual(c3.initial_offset_sec, -10800)
+        self.assertEqual(len(c3.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'V3PermSTD.tzif'
+            p.write_bytes(v3_perm_std)
+            cz.verify_against_zoneinfo(p, c3)
+
+        # 4. Touching Southern permanent STD: J365/25,0/0 -> constant 3600, 0 transitions.
+        south_perm_std = build_synthetic_tzif(
+            b'3',
+            [],
+            [(3600, 0, '+01'), (7200, 1, '+02')],
+            '<+01>-1<+02>,J365/25,0/0',
+        )
+        c4 = cz.compile_tzif_bytes(south_perm_std, 'Test/SouthPermSTD', '2026a', utc_ts(2024, 1, 1), utc_ts(2027, 1, 1))
+        self.assertEqual(c4.initial_offset_sec, 3600)
+        self.assertEqual(len(c4.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'SouthPermSTD.tzif'
+            p.write_bytes(south_perm_std)
+            cz.verify_against_zoneinfo(p, c4)
+
+        # 5. Coincident start == end (STD0DST-1,M1.1.0/2,M1.1.0/3): perpetual DST (+3600),
+        # matching zoneinfo and main (Rev B1).
+        same_ts = build_synthetic_tzif(
+            b'2',
+            [],
+            [(0, 0, 'STD'), (3600, 1, 'DST')],
+            'STD0DST-1,M1.1.0/2,M1.1.0/3',
+        )
+        c5 = cz.compile_tzif_bytes(same_ts, 'Test/SameStartEnd', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1))
+        self.assertEqual(c5.initial_offset_sec, 3600)
+        self.assertEqual(len(c5.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'SameStartEnd.tzif'
+            p.write_bytes(same_ts)
+            cz.verify_against_zoneinfo(p, c5)
+
+        # 6. Pure southern rule with one coincident start == end year (2029: M3.5.0 == J84 == Mar 25)
+        # and strictly southern years on all other 13 Gregorian calendar shapes (Rev B2).
+        south_touch = build_synthetic_tzif(
+            b'2',
+            [],
+            [(3600, 0, 'CET'), (7200, 1, 'CEST')],
+            'CET-1CEST,M3.5.0,J84/3',
+        )
+        c6 = cz.compile_tzif_bytes(south_touch, 'Test/SouthTouch', '2026a', utc_ts(2028, 1, 1), utc_ts(2031, 1, 1))
+        self.assertEqual(c6.initial_offset_sec, 7200)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'SouthTouch.tzif'
+            p.write_bytes(south_touch)
+            cz.verify_against_zoneinfo(p, c6)
+
+        # 7. Horizon-independent fail-closed rejection on crossing start/end rules (Adv B2 / Rev B2):
+        # both M3.5.0 vs J85 (Mar 25..31 vs Mar 26) and J1/-24 vs M1.1.0/-46 cross order across years.
+        crossing_j85 = build_synthetic_tzif(
+            b'2',
+            [],
+            [(3600, 0, 'CET'), (7200, 1, 'CEST')],
+            'CET-1CEST,M3.5.0,J85/3',
+        )
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(crossing_j85, 'Test/CrossJ85', '2026a', utc_ts(2023, 1, 1), utc_ts(2028, 1, 1))
+
+        crossing = build_synthetic_tzif(
+            b'3',
+            [],
+            [(0, 0, 'STD'), (3600, 1, 'DST')],
+            'STD0DST,J1/-24,M1.1.0/-46',
+        )
+        t_cross = utc_ts(2026, 12, 31, 12, 0, 0)
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(crossing, 'Test/CrossShort', '2026a', t_cross, t_cross + 1)
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(crossing, 'Test/CrossLong', '2026a', t_cross, utc_ts(2035, 1, 1))
+
+        # 8. Explicit transitions + overlapping v3 permanent-DST footer across both
+        # straddling (from_utc <= last_explicit < until_utc) and post-explicit horizons (Rev N4).
+        t_exp = utc_ts(2025, 6, 1, 0, 0, 0)
+        exp_plus_v3 = build_synthetic_tzif(
+            b'3',
+            [(t_exp, 1)],
+            [(-10800, 0, '-03'), (-7200, 1, '-02')],
+            '<-03>3<-02>,M1.1.0/-167,M12.5.0/167',
+        )
+        c8_straddle = cz.compile_tzif_bytes(
+            exp_plus_v3, 'Test/ExpV3Straddle', '2026a', utc_ts(2025, 1, 1), utc_ts(2027, 1, 1)
+        )
+        self.assertEqual(c8_straddle.initial_offset_sec, -10800)
+        self.assertEqual(c8_straddle.transitions, (cz.Transition(t_exp, -10800, -7200),))
+        c8_post = cz.compile_tzif_bytes(
+            exp_plus_v3, 'Test/ExpV3Post', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1)
+        )
+        self.assertEqual(c8_post.initial_offset_sec, -7200)
+        self.assertEqual(len(c8_post.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'ExpV3.tzif'
+            p.write_bytes(exp_plus_v3)
+            cz.verify_against_zoneinfo(p, c8_straddle)
+            cz.verify_against_zoneinfo(p, c8_post)
+
+    def test_reject_unspecified_footer_non_ascii_and_malformed_tzif(self) -> None:
+        t1 = utc_ts(2025, 1, 1)
+        # 1. Unspecified -00 by designation (RFC 9636 §3.2) rejected across types and footers (Adv B3 / Rev N4).
+        ftr_unspec = build_synthetic_tzif(b'2', [(t1, 0)], [(0, 0, 'UTC')], '<-00>0')
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(ftr_unspec, 'Test/FtrUnspec', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1))
+        # Horizon ending at or before last explicit transition does not consult the <-00>0 footer.
+        ok_before = cz.compile_tzif_bytes(ftr_unspec, 'Test/FtrUnspec', '2026a', utc_ts(2024, 1, 1), t1)
+        self.assertEqual(ok_before.initial_offset_sec, 0)
+
+        for label, ver, types, ftr in [
+            ('FtrUnspec0', b'2', [(0, 0, 'UTC')], '<-00>0'),
+            ('TypeUnspecDst', b'2', [(0, 1, '-00')], ''),
+            ('TypeUnspecOff', b'2', [(3600, 0, '-00')], ''),
+            ('FtrUnspecNonZero', b'2', [(3600, 0, 'UTC')], '<-00>-1'),
+            ('FtrUnspecImplicitDst', b'3', [(0, 0, 'STD'), (3600, 1, 'DST')], 'STD0<-00>,0/0,J365/25'),
+            ('FtrUnspecExplicitDst', b'2', [(-3600, 0, 'XXX'), (0, 1, 'YYY')], 'XXX1<-00>0,M3.5.0,M10.5.0'),
+        ]:
+            with self.subTest(case=label):
+                tzif = build_synthetic_tzif(ver, [], types, ftr)
+                with self.assertRaises(cz.CompileError):
+                    cz.compile_tzif_bytes(tzif, f'Test/{label}', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1))
+
+        # 2. Transition at from_utc leaving unspecified (-00) initializes directly from the
+        # first specified offset without fabricating a transition from an unspecified offset (Adv R2 B1).
+        unspec_to_spec = build_synthetic_tzif(
+            b'2',
+            [(0, 1)],
+            [(3600, 0, '-00'), (7200, 0, 'STD')],
+            'STD-2',
+        )
+        c_u2s = cz.compile_tzif_bytes(unspec_to_spec, 'Test/UnspecToSpec', '2026a', 0, 3600)
+        self.assertEqual(c_u2s.initial_offset_sec, 7200)
+        self.assertEqual(len(c_u2s.transitions), 0)
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'UnspecToSpec.tzif'
+            p.write_bytes(unspec_to_spec)
+            cz.verify_against_zoneinfo(p, c_u2s)
+
+        # 3. verify_against_zoneinfo normalizes +/-86400s dt.utcoffset() ValueError into CompileError (Adv R2 N3).
+        for sign_label, off_sec, ftr in [('P86400', 86400, 'STD-24'), ('M86400', -86400, 'STD24')]:
+            tz_86400 = build_synthetic_tzif(b'2', [], [(off_sec, 0, 'STD')], ftr)
+            c_86400 = cz.compile_tzif_bytes(tz_86400, f'Test/{sign_label}', '2026a', 0, 3600)
+            with tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / f'{sign_label}.tzif'
+                p.write_bytes(tz_86400)
+                with self.assertRaises(cz.CompileError):
+                    cz.verify_against_zoneinfo(p, c_86400)
+
+        # 4. Final explicit transition isdst mismatch against footer rejected (Adv N3).
+        isdst_mismatch = build_synthetic_tzif(b'2', [(t1, 1)], [(0, 0, 'UTC'), (0, 1, 'UTC')], 'UTC0')
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(isdst_mismatch, 'Test/IsdstMismatch', '2026a', utc_ts(2025, 1, 1), utc_ts(2026, 1, 1))
+
+        # 3. v2 signed + transition time rejected; non-ASCII digits rejected directly in parse_posix_tz;
+        # verify_against_zoneinfo normalizes ZoneInfo.from_file ValueError into CompileError (Adv N5).
+        v2_plus = build_synthetic_tzif(b'2', [], [(0, 0, 'UTC'), (3600, 1, 'DST')], 'UTC0DST,M3.2.0/+2,M11.1.0')
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(v2_plus, 'Test/V2Plus', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1))
+        with self.assertRaises(cz.CompileError):
+            cz.parse_posix_tz('UTC\u0660')
+        odd_hms = build_synthetic_tzif(b'2', [], [(0, 0, 'STD'), (3600, 1, 'DST')], 'STD0DST,J1/1:2,J2/2')
+        c_odd = cz.compile_tzif_bytes(odd_hms, 'Test/OddHms', '2026a', utc_ts(2026, 1, 1), utc_ts(2027, 1, 1))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'OddHms.tzif'
+            p.write_bytes(odd_hms)
+            with self.assertRaises(cz.CompileError):
+                cz.verify_against_zoneinfo(p, c_odd)
+
+        # 4. Non-ASCII bytes in zone_name, release, designation block, and footer raise CompileError (not UnicodeError).
+        good = build_synthetic_tzif(b'2', [], [(0, 0, 'UTC')], 'UTC0')
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(good, 'Eur\u00f6pe/Rome', '2026a', 0, 86400)
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(good, 'UTC', '2026\u00e4', 0, 86400)
+        bad_desig = good.replace(b'UTC\x00', b'UT\xff\x00')
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(bad_desig)
+        bad_footer = good.replace(b'\nUTC0\n', b'\nUT\xff0\n')
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(bad_footer)
+
+        # 5. Embedded newline in footer rejected cleanly.
+        multi_line_footer = good.replace(b'\nUTC0\n', b'\nUTC0\nUTC0\n')
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(multi_line_footer)
+
+        # 6. Truncated v2 header, truncated v2 body, unsorted/duplicate transitions, bad type index, out-of-range offset.
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(good[:44])
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(good[:-3])
+        unsorted = build_synthetic_tzif(
+            b'2',
+            [(200, 1), (100, 0)],
+            [(0, 0, 'UTC'), (3600, 1, 'BST')],
+            'UTC0',
+        )
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(unsorted)
+        duplicate = build_synthetic_tzif(
+            b'2',
+            [(200, 1), (200, 0)],
+            [(0, 0, 'UTC'), (3600, 1, 'BST')],
+            'UTC0',
+        )
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(duplicate)
+        bad_idx = build_synthetic_tzif(b'2', [(200, 1)], [(0, 0, 'UTC')], 'UTC0')
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(bad_idx)
+        bad_off = build_synthetic_tzif(b'2', [], [(86401, 0, 'BAD')], 'UTC0')
+        with self.assertRaises(cz.CompileError):
+            cz.parse_tzif_v2plus(bad_off)
+
+    def test_min_posix_rule_year_boundary_and_proleptic_gregorian_invariants(self) -> None:
+        # Exact MIN_POSIX_RULE_YEAR (-9999-01-01T00:00:00Z) must compile cleanly without failing on from_utc - 1.
+        tzif = build_synthetic_tzif(
+            b'2',
+            [],
+            [(3600, 0, 'CET'), (7200, 1, 'CEST')],
+            'CET-1CEST,M3.5.0,M10.5.0/3',
+        )
+        y_min_jan1 = cz._days_from_civil(cz.MIN_POSIX_RULE_YEAR, 1, 1) * 86400
+        y_min_next = cz._days_from_civil(cz.MIN_POSIX_RULE_YEAR + 1, 1, 1) * 86400
+        c_min = cz.compile_tzif_bytes(tzif, 'Europe/Rome', 'proleptic', y_min_jan1, y_min_next)
+        self.assertEqual(c_min.initial_offset_sec, 3600)
+        self.assertEqual(len(c_min.transitions), 2)
+
+        # Exact MAX_POSIX_EXPANSION_YEARS (1000 inclusive years) passes; 1001 inclusive years fails (Adv N6).
+        c_1000 = cz.compile_tzif_bytes(tzif, 'Europe/Rome', '1000y', utc_ts(2000, 1, 1), utc_ts(3000, 1, 1))
+        self.assertEqual(len(c_1000.transitions), 2000)
+        with self.assertRaises(cz.CompileError):
+            cz.compile_tzif_bytes(tzif, 'Europe/Rome', '1001y', utc_ts(2000, 1, 1), utc_ts(3001, 1, 1))
+
+        # Verify proleptic Gregorian century & year 0 / -1 leap invariants.
+        self.assertFalse(cz._is_leap(1900))
+        self.assertTrue(cz._is_leap(2000))
+        self.assertFalse(cz._is_leap(2100))
+        self.assertTrue(cz._is_leap(0))
+        self.assertFalse(cz._is_leap(-1))
+        self.assertEqual(cz._days_from_civil(0, 1, 1) * 86400, -62167219200)
+        self.assertEqual(cz._civil_year_from_utc(-62167219200), 0)
+        self.assertEqual(cz._civil_year_from_utc(-62167219201), -1)
+
 
 class TestCompileZoneSystemTzif(unittest.TestCase):
     def test_system_zoneinfo_real_files_when_present(self) -> None:

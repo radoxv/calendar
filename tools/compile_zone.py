@@ -40,6 +40,14 @@ MAX_POSIX_EXPANSION_YEARS = 1000
 MIN_POSIX_RULE_YEAR = -9999
 MAX_POSIX_RULE_YEAR = 99999
 
+# Complete set of all 14 distinct Gregorian calendar year shapes
+# (7 Jan-1 weekdays x non-leap and leap), making hemisphere classification
+# mathematically invariant to the caller's requested horizon window.
+_CANONICAL_GREGORIAN_YEARS = (
+    2001, 2002, 2003, 2009, 2010, 2005, 2006,  # non-leap: Mon..Sun
+    2024, 2008, 2020, 2004, 2016, 2000, 2012,  # leap:     Mon..Sun
+)
+
 TZIF_HEADER_FMT = '>4sc15s6I'
 TZIF_HEADER_SIZE = struct.calcsize(TZIF_HEADER_FMT)
 RTZ_HEADER_FMT = '>4sHHqqiHHI'
@@ -72,6 +80,8 @@ class PosixTz:
     dst_offset_sec: int | None
     start_rule: PosixRuleDate | None
     end_rule: PosixRuleDate | None
+    std_unspecified: bool = False
+    dst_unspecified: bool = False
 
 
 @dataclass(frozen=True)
@@ -89,7 +99,10 @@ class CompiledZone:
 def validate_ascii_token(value: str, max_len: int, label: str) -> bytes:
     if not value or len(value) > max_len:
         raise CompileError(f'{label} must be 1..{max_len} printable ASCII bytes')
-    raw = value.encode('ascii', errors='strict')
+    try:
+        raw = value.encode('ascii', errors='strict')
+    except UnicodeEncodeError as exc:
+        raise CompileError(f'{label} contains non-ASCII character') from exc
     for b in raw:
         if b < 0x21 or b > 0x7E:
             raise CompileError(f'{label} contains invalid byte 0x{b:02x}')
@@ -104,27 +117,29 @@ def _parse_tz_designation(s: str, pos: int) -> tuple[str, int]:
         if end == -1:
             raise CompileError('unterminated quoted designation in POSIX TZ string')
         desig = s[pos + 1:end]
-        if len(desig) < 3 or not re.fullmatch(r'[A-Za-z0-9+-]+', desig):
+        if len(desig) < 3 or not re.fullmatch(r'[A-Za-z0-9+-]+', desig, re.ASCII):
             raise CompileError(f'invalid quoted designation <{desig}> in POSIX TZ string')
         return desig, end + 1
-    m = re.match(r'[A-Za-z]{3,}', s[pos:])
+    m = re.match(r'[A-Za-z]{3,}', s[pos:], re.ASCII)
     if not m:
         raise CompileError(f'invalid designation at offset {pos} in POSIX TZ string')
     return m.group(0), pos + m.end()
 
 
-def _parse_hms(s: str, pos: int, max_hours: int, allow_negative: bool) -> tuple[int, int]:
+def _parse_hms(s: str, pos: int, max_hours: int, allow_sign: bool) -> tuple[int, int]:
     if pos >= len(s):
         raise CompileError('unexpected end of POSIX TZ string expecting time/offset')
     sign = 1
     if s[pos] == '+':
+        if not allow_sign:
+            raise CompileError('explicit sign not allowed here in POSIX TZ string')
         pos += 1
     elif s[pos] == '-':
-        if not allow_negative:
+        if not allow_sign:
             raise CompileError('negative time not allowed here in POSIX TZ string')
         sign = -1
         pos += 1
-    m = re.match(r'(\d{1,3})(?::(\d{1,2})(?::(\d{1,2}))?)?', s[pos:])
+    m = re.match(r'(\d{1,3})(?::(\d{1,2})(?::(\d{1,2}))?)?', s[pos:], re.ASCII)
     if not m:
         raise CompileError(f'invalid HMS field at offset {pos} in POSIX TZ string')
     hours = int(m.group(1))
@@ -140,7 +155,7 @@ def _parse_rule_date(s: str, pos: int, tzif_version: bytes = b'3') -> tuple[Posi
     if pos >= len(s):
         raise CompileError('missing DST rule date in POSIX TZ string')
     if s[pos] == 'J':
-        m = re.match(r'J(\d{1,3})', s[pos:])
+        m = re.match(r'J(\d{1,3})', s[pos:], re.ASCII)
         if not m:
             raise CompileError('invalid Julian rule in POSIX TZ string')
         day = int(m.group(1))
@@ -149,7 +164,7 @@ def _parse_rule_date(s: str, pos: int, tzif_version: bytes = b'3') -> tuple[Posi
         pos += m.end()
         rule = PosixRuleDate(kind='J', val1=day)
     elif s[pos] == 'M':
-        m = re.match(r'M(\d{1,2})\.(\d)\.(\d)', s[pos:])
+        m = re.match(r'M(\d{1,2})\.(\d)\.(\d)', s[pos:], re.ASCII)
         if not m:
             raise CompileError('invalid Mm.w.d rule in POSIX TZ string')
         month, week, dow = int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -157,8 +172,8 @@ def _parse_rule_date(s: str, pos: int, tzif_version: bytes = b'3') -> tuple[Posi
             raise CompileError(f'Mm.w.d rule out of range: {m.group(0)}')
         pos += m.end()
         rule = PosixRuleDate(kind='M', val1=month, val2=week, val3=dow)
-    elif s[pos].isdigit():
-        m = re.match(r'(\d{1,3})', s[pos:])
+    elif '0' <= s[pos] <= '9':
+        m = re.match(r'(\d{1,3})', s[pos:], re.ASCII)
         if not m:
             raise CompileError('invalid zero-based Julian rule in POSIX TZ string')
         day = int(m.group(1))
@@ -172,12 +187,12 @@ def _parse_rule_date(s: str, pos: int, tzif_version: bytes = b'3') -> tuple[Posi
     time_sec = 7200
     if pos < len(s) and s[pos] == '/':
         pos += 1
-        # RFC 8536 §3.3.1: v2 uses POSIX.1-2017 transition times (0..24:59:59);
-        # v3/v4 extends transition times to -167..+167 hours.
+        # RFC 8536 §3.3.1: v2 uses unsigned POSIX.1-2017 transition times (0..24:59:59);
+        # v3/v4 extends transition times to signed -167..+167 hours.
         if tzif_version == b'2':
-            time_sec, pos = _parse_hms(s, pos, max_hours=24, allow_negative=False)
+            time_sec, pos = _parse_hms(s, pos, max_hours=24, allow_sign=False)
         else:
-            time_sec, pos = _parse_hms(s, pos, max_hours=167, allow_negative=True)
+            time_sec, pos = _parse_hms(s, pos, max_hours=167, allow_sign=True)
     return PosixRuleDate(
         kind=rule.kind,
         val1=rule.val1,
@@ -190,23 +205,34 @@ def _parse_rule_date(s: str, pos: int, tzif_version: bytes = b'3') -> tuple[Posi
 def parse_posix_tz(footer: str, tzif_version: bytes = b'3') -> PosixTz:
     if not footer:
         raise CompileError('empty POSIX TZ footer')
+    if not footer.isascii():
+        raise CompileError('POSIX TZ footer contains non-ASCII characters')
     pos = 0
-    _, pos = _parse_tz_designation(footer, pos)
-    std_posix, pos = _parse_hms(footer, pos, max_hours=24, allow_negative=True)
+    std_desig, pos = _parse_tz_designation(footer, pos)
+    std_posix, pos = _parse_hms(footer, pos, max_hours=24, allow_sign=True)
     std_utoff = -std_posix
     if not (MIN_OFFSET_SEC <= std_utoff <= MAX_OFFSET_SEC):
         raise CompileError(f'POSIX standard offset {std_utoff} out of bounds')
+    std_unspec = std_desig == '-00'
     if pos == len(footer):
-        return PosixTz(std_offset_sec=std_utoff, dst_offset_sec=None, start_rule=None, end_rule=None)
+        return PosixTz(
+            std_offset_sec=std_utoff,
+            dst_offset_sec=None,
+            start_rule=None,
+            end_rule=None,
+            std_unspecified=std_unspec,
+            dst_unspecified=False,
+        )
 
-    _, pos = _parse_tz_designation(footer, pos)
+    dst_desig, pos = _parse_tz_designation(footer, pos)
     if pos < len(footer) and footer[pos] != ',':
-        dst_posix, pos = _parse_hms(footer, pos, max_hours=24, allow_negative=True)
+        dst_posix, pos = _parse_hms(footer, pos, max_hours=24, allow_sign=True)
         dst_utoff = -dst_posix
     else:
         dst_utoff = std_utoff + 3600
     if not (MIN_OFFSET_SEC <= dst_utoff <= MAX_OFFSET_SEC):
         raise CompileError(f'POSIX DST offset {dst_utoff} out of bounds')
+    dst_unspec = dst_desig == '-00'
 
     if pos == len(footer):
         raise CompileError(f'POSIX TZ footer specifies DST without transition rules: {footer!r}')
@@ -225,6 +251,8 @@ def parse_posix_tz(footer: str, tzif_version: bytes = b'3') -> PosixTz:
         dst_offset_sec=dst_utoff,
         start_rule=start_rule,
         end_rule=end_rule,
+        std_unspecified=std_unspec,
+        dst_unspecified=dst_unspec,
     )
 
 
@@ -287,53 +315,136 @@ def _rule_local_midnight_sec(year: int, rule: PosixRuleDate) -> int:
     return (_days_from_civil(year, rule.val1, day)) * 86400
 
 
-def expand_posix_rules(tz: PosixTz, start_year: int, end_year: int) -> list[tuple[int, int]]:
-    if tz.dst_offset_sec is None or tz.start_rule is None or tz.end_rule is None:
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    non_empty = sorted((lo, hi) for lo, hi in intervals if lo < hi)
+    if not non_empty:
         return []
-    events: list[tuple[int, int, int]] = []
+    merged: list[tuple[int, int]] = [non_empty[0]]
+    for lo, hi in non_empty[1:]:
+        prev_lo, prev_hi = merged[-1]
+        if lo <= prev_hi:
+            if hi > prev_hi:
+                merged[-1] = (prev_lo, hi)
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _classify_posix_hemisphere(tz: PosixTz) -> str:
+    """Classify a rule-bearing PosixTz as 'north' or 'south' over all 14 Gregorian year shapes.
+
+    Horizon-independent: fails closed on rules that cross between start < end and
+    end <= start across calendar years.
+    """
+    assert tz.dst_offset_sec is not None and tz.start_rule is not None and tz.end_rule is not None
+    has_north = False
+    has_south = False
+    for y in _CANONICAL_GREGORIAN_YEARS:
+        start_utc = _rule_local_midnight_sec(y, tz.start_rule) + tz.start_rule.time_sec - tz.std_offset_sec
+        end_utc = _rule_local_midnight_sec(y, tz.end_rule) + tz.end_rule.time_sec - tz.dst_offset_sec
+        if start_utc < end_utc:
+            has_north = True
+        else:
+            has_south = True
+    if has_north and has_south:
+        raise CompileError('ambiguous POSIX TZ rule crosses start/end ordering across calendar years')
+    return 'north' if has_north else 'south'
+
+
+def _expand_posix_schedule(
+    tz: PosixTz, start_year: int, end_year: int
+) -> tuple[int, int, int, int, list[tuple[int, int]]]:
+    """Return (baseline_off, baseline_isdst, interval_off, interval_isdst, merged_disjoint_intervals)."""
+    if tz.dst_offset_sec is None or tz.start_rule is None or tz.end_rule is None:
+        return tz.std_offset_sec, 0, tz.std_offset_sec, 0, []
+    hemisphere = _classify_posix_hemisphere(tz)
+    raw_intervals: list[tuple[int, int]] = []
     for y in range(start_year, end_year + 1):
         start_utc = _rule_local_midnight_sec(y, tz.start_rule) + tz.start_rule.time_sec - tz.std_offset_sec
         end_utc = _rule_local_midnight_sec(y, tz.end_rule) + tz.end_rule.time_sec - tz.dst_offset_sec
-        # Order end (0) before start (1) at identical timestamps so permanent-DST rules
-        # such as 0/0,J365/25 resolve cleanly to DST with zero spurious offset jump.
-        events.append((end_utc, 0, tz.std_offset_sec))
-        events.append((start_utc, 1, tz.dst_offset_sec))
-    events.sort(key=lambda item: (item[0], item[1]))
-    collapsed: list[tuple[int, int]] = []
-    for utc_sec, _, target_off in events:
-        if collapsed and collapsed[-1][0] == utc_sec:
-            collapsed[-1] = (utc_sec, target_off)
+        if hemisphere == 'north':
+            raw_intervals.append((start_utc, end_utc))
         else:
-            collapsed.append((utc_sec, target_off))
-    return collapsed
+            raw_intervals.append((end_utc, start_utc))
+    merged = _merge_intervals(raw_intervals)
+    if hemisphere == 'north':
+        return tz.std_offset_sec, 0, tz.dst_offset_sec, 1, merged
+    return tz.dst_offset_sec, 1, tz.std_offset_sec, 0, merged
+
+
+def _state_from_posix_schedule(
+    schedule: tuple[int, int, int, int, list[tuple[int, int]]], t_utc: int
+) -> tuple[int, int]:
+    baseline_off, baseline_isdst, interval_off, interval_isdst, intervals = schedule
+    if not intervals:
+        return baseline_off, baseline_isdst
+    lo_idx, hi_idx = 0, len(intervals) - 1
+    while lo_idx <= hi_idx:
+        mid = (lo_idx + hi_idx) >> 1
+        iv_lo, iv_hi = intervals[mid]
+        if t_utc < iv_lo:
+            hi_idx = mid - 1
+        elif t_utc >= iv_hi:
+            lo_idx = mid + 1
+        else:
+            return interval_off, interval_isdst
+    return baseline_off, baseline_isdst
+
+
+def _offset_from_posix_schedule(
+    schedule: tuple[int, int, int, int, list[tuple[int, int]]], t_utc: int
+) -> int:
+    return _state_from_posix_schedule(schedule, t_utc)[0]
+
+
+def _events_from_posix_schedule(
+    schedule: tuple[int, int, int, int, list[tuple[int, int]]]
+) -> list[tuple[int, int]]:
+    baseline_off, _, interval_off, _, intervals = schedule
+    if baseline_off == interval_off:
+        return []
+    events: list[tuple[int, int]] = []
+    for iv_lo, iv_hi in intervals:
+        events.append((iv_lo, interval_off))
+        events.append((iv_hi, baseline_off))
+    return events
+
+
+def expand_posix_rules(tz: PosixTz, start_year: int, end_year: int) -> list[tuple[int, int]]:
+    return _events_from_posix_schedule(_expand_posix_schedule(tz, start_year, end_year))
 
 
 @dataclass(frozen=True)
 class ParsedTzif:
     version: bytes
     initial_offset_sec: int
+    initial_isdst: int
     initial_unspecified: bool
-    explicit: tuple[tuple[int, int, bool], ...]  # (utc_sec, utoff, is_unspecified_minus00)
+    explicit: tuple[tuple[int, int, int, bool], ...]  # (utc_sec, utoff, isdst, is_unspecified_minus00)
     posix_footer: PosixTz | None
 
 
-def _posix_offset_at(tz: PosixTz, t_utc: int) -> int:
+def _posix_state_at(tz: PosixTz, t_utc: int) -> tuple[int, int]:
     if tz.dst_offset_sec is None or tz.start_rule is None or tz.end_rule is None:
-        return tz.std_offset_sec
+        return tz.std_offset_sec, 0
     y = _civil_year_from_utc(t_utc)
     if y < MIN_POSIX_RULE_YEAR or y > MAX_POSIX_RULE_YEAR:
         raise CompileError(f'timestamp year {y} outside POSIX rule evaluation range')
-    events = expand_posix_rules(tz, y - 2, y + 2)
-    if not events:
-        return tz.std_offset_sec
-    first_target = events[0][1]
-    cur = tz.std_offset_sec if first_target == tz.dst_offset_sec else tz.dst_offset_sec
-    for ev_t, ev_off in events:
-        if ev_t <= t_utc:
-            cur = ev_off
-        else:
-            break
-    return cur
+    return _state_from_posix_schedule(_expand_posix_schedule(tz, y - 2, y + 2), t_utc)
+
+
+def _posix_offset_at(tz: PosixTz, t_utc: int) -> int:
+    return _posix_state_at(tz, t_utc)[0]
+
+
+def _validate_posix_year_bounds(start_year: int, end_year: int) -> None:
+    if start_year < MIN_POSIX_RULE_YEAR or end_year > MAX_POSIX_RULE_YEAR:
+        raise CompileError(f'horizon years {start_year}..{end_year} outside POSIX rule range')
+    span_years = end_year - start_year + 1
+    if span_years > MAX_POSIX_EXPANSION_YEARS:
+        raise CompileError(
+            f'POSIX rule horizon span ({span_years} years) exceeds limit {MAX_POSIX_EXPANSION_YEARS}'
+        )
 
 
 def parse_tzif_v2plus(raw: bytes) -> ParsedTzif:
@@ -395,14 +506,19 @@ def parse_tzif_v2plus(raw: bytes) -> ParsedTzif:
         raise CompileError('TZif v2+ designation block is not NUL-terminated')
 
     utoffs: list[int] = []
+    isdsts: list[int] = []
     unspec_flags: list[bool] = []
     for utoff, isdst, desigidx in raw_types:
         nul = desig_block.find(b'\x00', desigidx)
         if nul == -1:
             raise CompileError('TZif designation string missing NUL terminator')
-        desig_str = desig_block[desigidx:nul].decode('ascii', errors='strict')
+        try:
+            desig_str = desig_block[desigidx:nul].decode('ascii', errors='strict')
+        except UnicodeDecodeError as exc:
+            raise CompileError('TZif designation string contains non-ASCII bytes') from exc
         utoffs.append(utoff)
-        unspec_flags.append(desig_str == '-00' and utoff == 0 and isdst == 0)
+        isdsts.append(isdst)
+        unspec_flags.append(desig_str == '-00')
 
     isstd_bytes = raw[pos:pos + isstd2]
     pos += isstd2
@@ -423,10 +539,16 @@ def parse_tzif_v2plus(raw: bytes) -> ParsedTzif:
     footer_raw = raw[pos:]
     if len(footer_raw) < 2 or footer_raw[:1] != b'\n' or footer_raw[-1:] != b'\n':
         raise CompileError('TZif v2+ footer missing framing newlines')
-    footer_text = footer_raw[1:-1].decode('ascii', errors='strict')
+    footer_inner = footer_raw[1:-1]
+    if b'\n' in footer_inner or b'\r' in footer_inner:
+        raise CompileError('TZif v2+ footer contains embedded line break')
+    try:
+        footer_text = footer_inner.decode('ascii', errors='strict')
+    except UnicodeDecodeError as exc:
+        raise CompileError('TZif v2+ footer contains non-ASCII bytes') from exc
     posix_tz = parse_posix_tz(footer_text, tzif_version=ver) if footer_text else None
 
-    explicit: list[tuple[int, int, bool]] = []
+    explicit: list[tuple[int, int, int, bool]] = []
     for i in range(time2):
         idx = tr_type_idx[i]
         if idx >= type2:
@@ -434,11 +556,12 @@ def parse_tzif_v2plus(raw: bytes) -> ParsedTzif:
         t_sec = tr_times[i]
         if i > 0 and t_sec <= tr_times[i - 1]:
             raise CompileError('TZif transition timestamps are not strictly ascending')
-        explicit.append((t_sec, utoffs[idx], unspec_flags[idx]))
+        explicit.append((t_sec, utoffs[idx], isdsts[idx], unspec_flags[idx]))
 
     return ParsedTzif(
         version=ver,
         initial_offset_sec=utoffs[0],
+        initial_isdst=isdsts[0],
         initial_unspecified=unspec_flags[0],
         explicit=tuple(explicit),
         posix_footer=posix_tz,
@@ -459,6 +582,8 @@ def encode_rtz1(
         raise CompileError('invalid horizon [from_utc, until_utc)')
     if not (MIN_OFFSET_SEC <= initial_offset_sec <= MAX_OFFSET_SEC):
         raise CompileError(f'initial_offset_sec {initial_offset_sec} out of bounds')
+    if len(transitions) > 0xFFFFFFFF:
+        raise CompileError('transition count exceeds RTZ1 u32 limit')
 
     expected_old = initial_offset_sec
     for i, tr in enumerate(transitions):
@@ -514,17 +639,20 @@ def offset_at_compiled(compiled: CompiledZone, t_utc: int) -> int:
 
 
 def verify_against_zoneinfo(tzif_path: Path, compiled: CompiledZone) -> None:
-    with tzif_path.open('rb') as handle:
-        zi = zoneinfo.ZoneInfo.from_file(handle, key=compiled.name)
+    try:
+        with tzif_path.open('rb') as handle:
+            zi = zoneinfo.ZoneInfo.from_file(handle, key=compiled.name)
+    except (ValueError, KeyError, OSError) as exc:
+        raise CompileError(f'zoneinfo failed to load TZif file {tzif_path}: {exc}') from exc
 
     def zi_offset(utc_sec: int) -> int:
         try:
             dt = datetime.fromtimestamp(utc_sec, tz=timezone.utc).astimezone(zi)
+            off = dt.utcoffset()
         except (ValueError, OverflowError, OSError) as exc:
             raise CompileError(
                 f'timestamp {utc_sec} outside Python datetime/zoneinfo verification range: {exc}'
             ) from exc
-        off = dt.utcoffset()
         if off is None:
             raise CompileError(f'zoneinfo returned None utcoffset at {utc_sec}')
         return int(off.total_seconds())
@@ -574,29 +702,34 @@ def compile_tzif_bytes(
 
     # Validate footer consistency and unspecified-region coverage fail-closed.
     if explicit:
-        last_explicit_utc, last_explicit_off, last_explicit_unspec = explicit[-1]
+        last_explicit_utc, last_explicit_off, last_explicit_isdst, last_explicit_unspec = explicit[-1]
         if posix_tz is None:
             if until_utc > last_explicit_utc:
                 raise CompileError(
                     'TZif has an empty footer; requested horizon extends past last explicit transition'
                 )
         else:
-            footer_at_last = _posix_offset_at(posix_tz, last_explicit_utc)
-            if footer_at_last != last_explicit_off:
+            footer_off, footer_isdst = _posix_state_at(posix_tz, last_explicit_utc)
+            if footer_off != last_explicit_off or footer_isdst != last_explicit_isdst:
                 raise CompileError(
-                    f'TZif footer offset ({footer_at_last}s) contradicts last explicit transition offset '
-                    f'({last_explicit_off}s) at utc={last_explicit_utc}'
+                    f'TZif footer state (offset={footer_off}s, isdst={footer_isdst}) contradicts '
+                    f'last explicit transition (offset={last_explicit_off}s, isdst={last_explicit_isdst}) '
+                    f'at utc={last_explicit_utc}'
                 )
         if last_explicit_unspec and until_utc > last_explicit_utc:
             raise CompileError('requested horizon extends into unspecified local time (-00)')
+        if posix_tz is not None and (posix_tz.std_unspecified or posix_tz.dst_unspecified) and until_utc > last_explicit_utc:
+            raise CompileError('requested horizon extends into unspecified POSIX footer local time (-00)')
     else:
         if parsed.initial_unspecified:
             raise CompileError('TZif local time type 0 is unspecified (-00)')
+        if posix_tz is not None and (posix_tz.std_unspecified or posix_tz.dst_unspecified):
+            raise CompileError('TZif POSIX footer specifies unspecified local time (-00)')
         if posix_tz is not None and posix_tz.start_rule is None:
-            if posix_tz.std_offset_sec != parsed.initial_offset_sec:
+            if posix_tz.std_offset_sec != parsed.initial_offset_sec or parsed.initial_isdst != 0:
                 raise CompileError(
-                    f'TZif fixed footer offset ({posix_tz.std_offset_sec}s) contradicts type 0 offset '
-                    f'({parsed.initial_offset_sec}s)'
+                    f'TZif fixed footer (offset={posix_tz.std_offset_sec}s, isdst=0) contradicts '
+                    f'type 0 (offset={parsed.initial_offset_sec}s, isdst={parsed.initial_isdst})'
                 )
 
     has_posix_rules = (
@@ -609,14 +742,10 @@ def compile_tzif_bytes(
             assert posix_tz is not None
             from_year = _civil_year_from_utc(from_utc)
             until_year = _civil_year_from_utc(until_utc - 1)
-            if from_year < MIN_POSIX_RULE_YEAR or until_year > MAX_POSIX_RULE_YEAR:
-                raise CompileError(f'horizon years {from_year}..{until_year} outside POSIX rule range')
-            if until_year - from_year > MAX_POSIX_EXPANSION_YEARS:
-                raise CompileError(
-                    f'POSIX rule horizon span ({until_year - from_year} years) exceeds limit {MAX_POSIX_EXPANSION_YEARS}'
-                )
-            footer_events = expand_posix_rules(posix_tz, from_year - 2, until_year + 2)
-            cur_off = _posix_offset_at(posix_tz, from_utc - 1)
+            _validate_posix_year_bounds(from_year, until_year)
+            sched = _expand_posix_schedule(posix_tz, from_year - 2, until_year + 2)
+            footer_events = _events_from_posix_schedule(sched)
+            cur_off = _offset_from_posix_schedule(sched, from_utc - 1)
             initial_offset_sec = cur_off
             emitted: list[Transition] = []
             for t_sec, new_off in footer_events:
@@ -638,14 +767,10 @@ def compile_tzif_bytes(
             if has_posix_rules:
                 from_year = _civil_year_from_utc(from_utc)
                 until_year = _civil_year_from_utc(until_utc - 1)
-                if from_year < MIN_POSIX_RULE_YEAR or until_year > MAX_POSIX_RULE_YEAR:
-                    raise CompileError(f'horizon years {from_year}..{until_year} outside POSIX rule range')
-                if until_year - from_year > MAX_POSIX_EXPANSION_YEARS:
-                    raise CompileError(
-                        f'POSIX rule horizon span ({until_year - from_year} years) exceeds limit {MAX_POSIX_EXPANSION_YEARS}'
-                    )
-                footer_events = expand_posix_rules(posix_tz, from_year - 2, until_year + 2)
-                cur_off = _posix_offset_at(posix_tz, from_utc - 1)
+                _validate_posix_year_bounds(from_year, until_year)
+                sched = _expand_posix_schedule(posix_tz, from_year - 2, until_year + 2)
+                footer_events = _events_from_posix_schedule(sched)
+                cur_off = _offset_from_posix_schedule(sched, from_utc - 1)
                 initial_offset_sec = cur_off
                 emitted = []
                 for t_sec, new_off in footer_events:
@@ -663,18 +788,23 @@ def compile_tzif_bytes(
             # Walk explicit transitions up to until_utc, rejecting unspecified (-00) segments in horizon.
             cur_off = parsed.initial_offset_sec
             cur_unspec = parsed.initial_unspecified
-            for t_sec, new_off, new_unspec in explicit:
+            for t_sec, new_off, _, new_unspec in explicit:
                 if t_sec < from_utc:
                     cur_off = new_off
                     cur_unspec = new_unspec
                 else:
                     break
-            if cur_unspec and (not explicit or explicit[0][0] > from_utc or all(t != from_utc for t, _, _ in explicit)):
-                raise CompileError('requested horizon begins in unspecified local time (-00)')
+            at_from_tr = next(((t, off, uns) for t, off, _, uns in explicit if t == from_utc), None)
+            if cur_unspec:
+                if at_from_tr is None or at_from_tr[2]:
+                    raise CompileError('requested horizon begins in unspecified local time (-00)')
+                # Horizon starts right where unspecified (-00) time ends: initialize directly from
+                # the first specified offset without fabricating a transition from an unspecified offset.
+                cur_off = at_from_tr[1]
 
             initial_offset_sec = cur_off
             emitted = []
-            for t_sec, new_off, new_unspec in explicit:
+            for t_sec, new_off, _, new_unspec in explicit:
                 if t_sec < from_utc:
                     continue
                 if t_sec >= until_utc:
@@ -689,12 +819,7 @@ def compile_tzif_bytes(
                 assert posix_tz is not None
                 exp_start_year = _civil_year_from_utc(last_explicit_utc)
                 until_year = _civil_year_from_utc(until_utc - 1)
-                if exp_start_year < MIN_POSIX_RULE_YEAR or until_year > MAX_POSIX_RULE_YEAR:
-                    raise CompileError(f'horizon years {exp_start_year}..{until_year} outside POSIX rule range')
-                if until_year - exp_start_year > MAX_POSIX_EXPANSION_YEARS:
-                    raise CompileError(
-                        f'POSIX rule horizon span ({until_year - exp_start_year} years) exceeds limit {MAX_POSIX_EXPANSION_YEARS}'
-                    )
+                _validate_posix_year_bounds(exp_start_year, until_year)
                 footer_events = expand_posix_rules(posix_tz, exp_start_year - 2, until_year + 2)
                 for t_sec, new_off in footer_events:
                     if t_sec <= last_explicit_utc or t_sec < from_utc:
