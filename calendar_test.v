@@ -1034,3 +1034,194 @@ fn test_lsan_probe_zone_table_digest_and_file_roundtrip() {
 	z2.destroy()
 	z2.destroy()
 }
+
+fn test_defensive_boundaries_rtz1_metadata_and_rfc3339_in_zone() {
+	// 1. Extreme min_horizon_utc / max_horizon_utc RTZ1 encode + open_zone_table round-trip (signed i64 bit-exact).
+	mut trs := []ZoneTransition{len: 2}
+	defer {
+		unsafe { trs.free() }
+	}
+	trs[0] = ZoneTransition{
+		utc_sec:        min_horizon_utc
+		old_offset_sec: -86400
+		new_offset_sec: 86340
+	}
+	trs[1] = ZoneTransition{
+		utc_sec:        max_horizon_utc - 1
+		old_offset_sec: 86340
+		new_offset_sec: -86340
+	}
+	mut z_ext := new_zone_table('Test/Signed64', '2026a', min_horizon_utc, max_horizon_utc,
+		-86400, trs) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_ext.destroy()
+	}
+	ext_blob := z_ext.encode() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { ext_blob.free() }
+	}
+	ext_dig := digest_to_owned_slice(z_ext.digest())
+	defer {
+		unsafe { ext_dig.free() }
+	}
+	mut z_ext2 := open_zone_table(ext_blob, ext_dig, 2) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_ext2.destroy()
+	}
+	assert z_ext2.from_utc() == min_horizon_utc
+	assert z_ext2.until_utc() == max_horizon_utc
+	assert z_ext2.initial_offset_sec() == -86400
+	assert must_offset_utc(&z_ext2, min_horizon_utc) == 86340
+	assert must_offset_utc(&z_ext2, max_horizon_utc - 1) == -86340
+
+	// 2. Empty payload with matching SHA-256 fails closed with err_invalid_table.
+	empty_bytes := []u8{}
+	empty_dig := digest_to_owned_slice(compute_raw_sha256_for_test(empty_bytes))
+	defer {
+		unsafe { empty_dig.free() }
+	}
+	if mut z := open_zone_table(empty_bytes, empty_dig, 0) {
+		z.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_table
+		errors.destroy_error(err)
+	}
+
+	// 3. Matching-digest corrupted name_len==0, release_len==0, and embedded NUL/non-ASCII in name (LSan rollback).
+	mut bad_nlen := copy_rome_fixture()
+	defer {
+		unsafe { bad_nlen.free() }
+	}
+	bad_nlen[28] = 0
+	bad_nlen[29] = 0
+	bn_dig := digest_to_owned_slice(compute_raw_sha256_for_test(bad_nlen))
+	defer {
+		unsafe { bn_dig.free() }
+	}
+	if mut z := open_zone_table(bad_nlen, bn_dig, 4) {
+		z.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_zone
+		errors.destroy_error(err)
+	}
+
+	mut bad_rlen := copy_rome_fixture()
+	defer {
+		unsafe { bad_rlen.free() }
+	}
+	bad_rlen[30] = 0
+	bad_rlen[31] = 0
+	br_dig := digest_to_owned_slice(compute_raw_sha256_for_test(bad_rlen))
+	defer {
+		unsafe { br_dig.free() }
+	}
+	if mut z := open_zone_table(bad_rlen, br_dig, 4) {
+		z.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_zone
+		errors.destroy_error(err)
+	}
+
+	mut bad_nul_name := copy_rome_fixture()
+	defer {
+		unsafe { bad_nul_name.free() }
+	}
+	// Replace byte inside zone name ('Europe/Rome' starts at offset 36) with NUL -> exercises defer free rollback.
+	bad_nul_name[40] = 0
+	bnul_dig := digest_to_owned_slice(compute_raw_sha256_for_test(bad_nul_name))
+	defer {
+		unsafe { bnul_dig.free() }
+	}
+	if mut z := open_zone_table(bad_nul_name, bnul_dig, 4) {
+		z.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_zone
+		errors.destroy_error(err)
+	}
+
+	// 4. Invalid leap second rejected by base.clock.parse with 0 error leak; negative non-minute and -86400s rejected by in_zone.
+	if _ := bclock.parse('2026-06-30T23:59:60Z') {
+		assert false
+	} else {
+		errors.destroy_error(err)
+	}
+	ts_unk := bclock.parse('2026-06-30T12:00:00.123-00:00') or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	empty_trs := []ZoneTransition{}
+	mut z_neg_lmt := new_zone_table('Test/NegLMT', '1890a', 1767225600, 1798761600, -2998,
+		empty_trs) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_neg_lmt.destroy()
+	}
+	if _ := z_neg_lmt.in_zone(ts_unk) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_non_minute_offset
+		errors.destroy_error(err)
+	}
+	mut z_m1440 := new_zone_table('Test/M1440', '2026a', 1767225600, 1798761600, -86400,
+		empty_trs) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_m1440.destroy()
+	}
+	if _ := z_m1440.in_zone(ts_unk) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_zone
+		errors.destroy_error(err)
+	}
+
+	// Preserves UTC instant, fractional digits, and renders +/-23:59 accurately in_zone.
+	mut z_p1439 := new_zone_table('Test/P2359', '2026a', 1767225600, 1798761600, 86340,
+		empty_trs) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_p1439.destroy()
+	}
+	loc_p := z_p1439.in_zone(ts_unk) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert loc_p.equals_instant(ts_unk)
+	assert loc_p.frac_digits() == 3
+	rendered_p := loc_p.format_rfc3339() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { rendered_p.free() }
+	}
+	assert rendered_p == '2026-07-01T11:59:00.123+23:59'
+}

@@ -4,6 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+### Fixed
+
+- `calendar.cron`: `compile` now computes exact reachable local-time lower bounds across the full `max_offset_span_sec` predecessor lookback (without breaking early on intermediate non-straddling transitions or spuriously retaining distant predecessors) and retains bounded successor transitions past `until_utc` (counted toward `h.max_transitions`) for `.shift_forward_and_first_ambiguous` so shortening a horizon cannot emit phantom gap-shifted runs; `first_divergence` now compiles both editions before testing `after` against `[from_utc, until_utc)` so error precedence matches `compile`.
+- `tools/compile_zone.py`: replaced flat yearly POSIX TZ event sorting with horizon-independent 14-prototype Gregorian hemisphere classification and merged interval schedules (handling overlapping/touching v3 permanent-DST/permanent-STD rules and failing closed on crossing-order rules); rejected `-00` unspecified local time strictly by designation across both TZif types and POSIX footers without fabricating a transition when `from_utc` begins right after `-00`; verified footer `isdst` consistency against the final explicit transition; enforced v2 unsigned transition times, ASCII-only POSIX parsing, and `CompileError` wrapping across encoding, decoding, and `--verify-zoneinfo`; fixed `MIN_POSIX_RULE_YEAR` (`-9999`) boundary lookup, exact 1000-year expansion limit, and RTZ1 `u32` transition-count guard.
+
 ## 0.1.0
 
 Initial open-source release under the MIT License.

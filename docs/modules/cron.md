@@ -76,13 +76,21 @@ pub:
 
 ## Hard Invariants
 
-1. **Owned transition snapshot:** `compile` extracts all transitions inside
-   `[h.from_utc, h.until_utc)` plus, for DST policies, every immediately
-   preceding transition whose offset jump or overlapping local-time window
-   straddles `h.from_utc`, enforces `retained_count <= h.max_transitions`,
-   validates that every offset is divisible by 60 seconds and within
+1. **Owned transition snapshot:** `compile` extracts a contiguous transition
+   slice covering `[h.from_utc, h.until_utc)` plus, for DST policies, bounded
+   predecessor context (any preceding transitions within `max_offset_span_sec`
+   and their intervening transitions needed to preserve continuous chains when
+   a preceding offset jump or overlap straddles `h.from_utc`) and, for
+   `.shift_forward_and_first_ambiguous`, bounded successor context at or after
+   `h.until_utc` whose post-transition local window overlaps an in-horizon
+   spring-forward gap. It enforces `retained_count <= h.max_transitions`,
+   validates that every retained offset is divisible by 60 seconds and within
    `[-1439, +1439]` minutes, and copies them into `BoundSchedule`. Destroying
-   `ZoneTable` afterward never leaves dangling borrows.
+   `ZoneTable` afterward never leaves dangling borrows. Note that a `ZoneTable`
+   carries no history outside its own `[zone.from_utc, zone.until_utc)` bounds,
+   so callers compiling sub-horizons near a DST boundary should supply a
+   `ZoneTable` with sufficient margin before `h.from_utc` and after
+   `h.until_utc`.
 2. **Strict single-search work bounding (`max_candidates`):** `next_after` makes
    a single delegated call to `tasks.schedule.Schedule.next_after_bounded` with
    `max_day_probes = min(horizon_day_cap, h.max_candidates)` and

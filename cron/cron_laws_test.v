@@ -24,9 +24,18 @@ fn brute_force_next_hourly_first_ambiguous(z &calendar.ZoneTable, target_min int
 			rem += 3600
 		}
 		if rem == i64(target_min) * 60 {
-			// Verify no earlier UTC minute in [from_utc, t) mapped to the exact same local_sec.
+			// Verify no earlier UTC minute in [from_utc, t) mapped to the exact same local_sec
+			// across the full supported +/-1439-minute offset span (172680s <= 172800s).
 			mut earlier_exists := false
-			mut scan := if t - 86400 > from_utc { t - 86400 } else { from_utc }
+			min_scan := if t > min_i64 + 172800 { t - 172800 } else { min_i64 }
+			mut scan := if min_scan > from_utc { min_scan } else { from_utc }
+			mut s_rem := scan % 60
+			if s_rem < 0 {
+				s_rem += 60
+			}
+			if s_rem != 0 {
+				scan += 60 - s_rem
+			}
 			for scan < t {
 				s_off := z.offset_at_utc(scan) or {
 					errors.destroy_error(err)

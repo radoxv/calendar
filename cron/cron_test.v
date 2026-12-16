@@ -1184,3 +1184,948 @@ fn test_straddle_overflow_multi_predecessor_fallback_and_no_next_run() {
 		errors.destroy_error(err)
 	}
 }
+
+fn test_straddle_multi_predecessor_gap_shift_and_ambiguous_suppression() {
+	// Mode A: T0 at h.from_utc - 7000s (0 -> +14400, 4h spring-forward) followed by
+	// T1 at h.from_utc - 4000s (+14400 -> +10800, 1h fall-back).
+	// T1 alone does not straddle h.from_utc (4000 >= 3600), but T0's gap DOES shift
+	// nonexistent local time L = base + 6720s into [h.from_utc, h.until_utc)!
+	base := i64(1780272000) // 2026-06-01T00:00:00Z
+	mut trs_a := []calendar.ZoneTransition{len: 2}
+	defer {
+		unsafe { trs_a.free() }
+	}
+	trs_a[0] = calendar.ZoneTransition{
+		utc_sec:        base - 7000
+		old_offset_sec: 0
+		new_offset_sec: 14400
+	}
+	trs_a[1] = calendar.ZoneTransition{
+		utc_sec:        base - 4000
+		old_offset_sec: 14400
+		new_offset_sec: 10800
+	}
+	mut za := calendar.new_zone_table('Test/StraddleA', '2026a', base - 10000, base + 86400,
+		0, trs_a) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		za.destroy()
+	}
+
+	// Local 2026-06-01 01:52 (base + 6720s) is genuinely nonexistent:
+	// before T0 (< base - 7000), [T0, T1) covers [base+7400, base+10400), after T1 covers >= base+6800.
+	// Shifted forward by T0's old_offset (0), it fires at base + 6720s (01:52Z, inside sub-horizon).
+	mut bs_a_full := compile('52 1 1 6 *', &za, Horizon{
+		from_utc:        base - 10000
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_a_full.destroy()
+	}
+	mut bs_a_sub := compile('52 1 1 6 *', &za, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_a_sub.destroy()
+	}
+	t_base := bclock.new_timestamp(base, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	full_a := bs_a_full.next_after(t_base) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	sub_a := bs_a_sub.next_after(t_base) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert full_a.unix_seconds() == base + 6720
+	assert sub_a.equals_instant(full_a)
+	assert sub_a.offset_minutes() == full_a.offset_minutes()
+
+	// Mode B: T0 at base - 7000s (+14400 -> 0, 4h fall-back) followed by
+	// T1 at base - 4000s (0 -> +3600, 1h spring-forward).
+	// Local 2026-06-01 01:07 (base + 4020s) ALREADY occurred before T0 at base - 10380s.
+	// Sub-horizon starting at base must agree with full horizon and NOT double-fire at base + 420s!
+	mut trs_b := []calendar.ZoneTransition{len: 2}
+	defer {
+		unsafe { trs_b.free() }
+	}
+	trs_b[0] = calendar.ZoneTransition{
+		utc_sec:        base - 7000
+		old_offset_sec: 14400
+		new_offset_sec: 0
+	}
+	trs_b[1] = calendar.ZoneTransition{
+		utc_sec:        base - 4000
+		old_offset_sec: 0
+		new_offset_sec: 3600
+	}
+	mut zb := calendar.new_zone_table('Test/StraddleB', '2026a', base - 20000, base + 86400,
+		14400, trs_b) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zb.destroy()
+	}
+	mut bs_b_full := compile('7 1 1 6 *', &zb, Horizon{
+		from_utc:        base - 20000
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  600
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_b_full.destroy()
+	}
+	mut bs_b_sub := compile('7 1 1 6 *', &zb, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  600
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_b_sub.destroy()
+	}
+	if _ := bs_b_full.next_after(t_base) {
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_zone_expired
+		errors.destroy_error(err)
+	}
+	if _ := bs_b_sub.next_after(t_base) {
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_zone_expired
+		errors.destroy_error(err)
+	}
+
+	// Mode C: T0 at base - 8000s (+7200 -> +14400), T1 at base - 1000s (+14400 -> 0).
+	// Local 2026-06-01 00:17 (base + 1020s) did NOT occur before T0 (< base - 800) nor in [T0, T1)
+	// ([base + 6400, base + 13400)). If T0 were dropped, extending +14400 to -infinity would create
+	// a phantom occurrence at base - 13380s and suppress the genuine run at base + 1020s!
+	mut trs_c := []calendar.ZoneTransition{len: 2}
+	defer {
+		unsafe { trs_c.free() }
+	}
+	trs_c[0] = calendar.ZoneTransition{
+		utc_sec:        base - 8000
+		old_offset_sec: 7200
+		new_offset_sec: 14400
+	}
+	trs_c[1] = calendar.ZoneTransition{
+		utc_sec:        base - 1000
+		old_offset_sec: 14400
+		new_offset_sec: 0
+	}
+	mut zc := calendar.new_zone_table('Test/StraddleC', '2026a', base - 20000, base + 86400,
+		7200, trs_c) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zc.destroy()
+	}
+	mut bs_c_full := compile('17 0 1 6 *', &zc, Horizon{
+		from_utc:        base - 20000
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_c_full.destroy()
+	}
+	mut bs_c_sub := compile('17 0 1 6 *', &zc, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_c_sub.destroy()
+	}
+	full_c := bs_c_full.next_after(t_base) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	sub_c := bs_c_sub.next_after(t_base) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert full_c.unix_seconds() == base + 1020
+	assert sub_c.equals_instant(full_c)
+	assert sub_c.offset_minutes() == full_c.offset_minutes()
+
+	// Modes B and C under .skip_nonexistent_and_first_ambiguous as well.
+	mut bs_b_skip_sub := compile('7 1 1 6 *', &zb, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  600
+	}, .skip_nonexistent_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_b_skip_sub.destroy()
+	}
+	if _ := bs_b_skip_sub.next_after(t_base) {
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_zone_expired
+		errors.destroy_error(err)
+	}
+	mut bs_c_skip_sub := compile('17 0 1 6 *', &zc, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .skip_nonexistent_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_c_skip_sub.destroy()
+	}
+	sub_c_skip := bs_c_skip_sub.next_after(t_base) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert sub_c_skip.unix_seconds() == base + 1020
+
+	// Tight max_transitions=1 must reject Mode A's non-contiguous predecessor retention (retains 2).
+	if mut bs_tight := compile('52 1 1 6 *', &za, Horizon{
+		from_utc:        base
+		until_utc:       base + 86400
+		max_transitions: 1
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous)
+	{
+		bs_tight.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+}
+
+fn test_straddle_context_widening_successor_lookahead_and_non_straddling_tightness() {
+	base := i64(1780272000) // 2026-06-01T00:00:00Z
+
+	// 1. Context-widening loop regression (Rev N1): retaining T2 widens min_local_rel
+	// so T1 (base - 56042) is also retained, keeping sub-horizon identical to full horizon.
+	mut trs_w := []calendar.ZoneTransition{len: 7}
+	defer {
+		unsafe { trs_w.free() }
+	}
+	trs_w[0] = calendar.ZoneTransition{
+		utc_sec:        base - 119402
+		old_offset_sec: -20520
+		new_offset_sec: -4320
+	}
+	trs_w[1] = calendar.ZoneTransition{
+		utc_sec:        base - 56042
+		old_offset_sec: -4320
+		new_offset_sec: -78780
+	}
+	trs_w[2] = calendar.ZoneTransition{
+		utc_sec:        base - 53342
+		old_offset_sec: -78780
+		new_offset_sec: 38820
+	}
+	trs_w[3] = calendar.ZoneTransition{
+		utc_sec:        base - 14702
+		old_offset_sec: 38820
+		new_offset_sec: 51420
+	}
+	trs_w[4] = calendar.ZoneTransition{
+		utc_sec:        base - 13202
+		old_offset_sec: 51420
+		new_offset_sec: 65460
+	}
+	trs_w[5] = calendar.ZoneTransition{
+		utc_sec:        base + 2278
+		old_offset_sec: 65460
+		new_offset_sec: 72120
+	}
+	trs_w[6] = calendar.ZoneTransition{
+		utc_sec:        base + 6058
+		old_offset_sec: 72120
+		new_offset_sec: -52920
+	}
+	mut zw := calendar.new_zone_table('Test/Widen', '2026a', base - 200000, base + 200000,
+		-20520, trs_w) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zw.destroy()
+	}
+	mut bs_w_full := compile('*/7 * * * *', &zw, Horizon{
+		from_utc:        base - 200000
+		until_utc:       base + 115200
+		max_transitions: 16
+		max_candidates:  10000
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_w_full.destroy()
+	}
+	mut bs_w_sub := compile('*/7 * * * *', &zw, Horizon{
+		from_utc:        base
+		until_utc:       base + 115200
+		max_transitions: 16
+		max_candidates:  10000
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_w_sub.destroy()
+	}
+	tw := bclock.new_timestamp(base + 9225, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rw_full := bs_w_full.next_after(tw) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rw_sub := bs_w_sub.next_after(tw) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rw_full.unix_seconds() == base + 9480
+	assert rw_sub.equals_instant(rw_full)
+	assert rw_sub.offset_minutes() == rw_full.offset_minutes()
+
+	// 2. Bounded successor lookahead past h.until_utc (Adv B1):
+	// T0 at 60 (0 -> +3600) creates gap 00:01..01:01; T1 at 1800 (+3600 -> -3600) makes
+	// local 00:20 genuinely occur at UTC 4800. Shortening horizon to [0, 1800) must retain
+	// T1 and return err_zone_expired rather than emitting a phantom shifted run at UTC 1200.
+	mut trs_s := []calendar.ZoneTransition{len: 2}
+	defer {
+		unsafe { trs_s.free() }
+	}
+	trs_s[0] = calendar.ZoneTransition{
+		utc_sec:        60
+		old_offset_sec: 0
+		new_offset_sec: 3600
+	}
+	trs_s[1] = calendar.ZoneTransition{
+		utc_sec:        1800
+		old_offset_sec: 3600
+		new_offset_sec: -3600
+	}
+	mut zs := calendar.new_zone_table('Test/Succ', '2026a', 0, 86400, 0, trs_s) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zs.destroy()
+	}
+	t0 := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	mut bs_s_full := compile('20 0 * * *', &zs, Horizon{
+		from_utc:        0
+		until_utc:       86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s_full.destroy()
+	}
+	rs_full := bs_s_full.next_after(t0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rs_full.unix_seconds() == 4800
+	assert rs_full.offset_minutes() == -60
+
+	mut bs_s_short := compile('20 0 * * *', &zs, Horizon{
+		from_utc:        0
+		until_utc:       1800
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s_short.destroy()
+	}
+	if _ := bs_s_short.next_after(t0) {
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_zone_expired
+		errors.destroy_error(err)
+	}
+
+	// Tight max_transitions=1 rejects retaining the successor T1.
+	if mut bs_s_tight := compile('20 0 * * *', &zs, Horizon{
+		from_utc:        0
+		until_utc:       1800
+		max_transitions: 1
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous)
+	{
+		bs_s_tight.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == err_limit_exceeded
+		errors.destroy_error(err)
+	}
+
+	// Chained successor T2 at 3000 (-3600 -> +3600) terminates the -3600 segment before UTC 4800,
+	// making local 00:20 nonexistent again so BOTH full and shortened [0, 1800) shift to UTC 1200!
+	mut trs_s2 := []calendar.ZoneTransition{len: 3}
+	defer {
+		unsafe { trs_s2.free() }
+	}
+	trs_s2[0] = trs_s[0]
+	trs_s2[1] = trs_s[1]
+	trs_s2[2] = calendar.ZoneTransition{
+		utc_sec:        3000
+		old_offset_sec: -3600
+		new_offset_sec: 3600
+	}
+	mut zs2 := calendar.new_zone_table('Test/Succ2', '2026a', 0, 86400, 0, trs_s2) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zs2.destroy()
+	}
+	mut bs_s2_full := compile('20 0 * * *', &zs2, Horizon{
+		from_utc:        0
+		until_utc:       86400
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s2_full.destroy()
+	}
+	mut bs_s2_short := compile('20 0 * * *', &zs2, Horizon{
+		from_utc:        0
+		until_utc:       1800
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s2_short.destroy()
+	}
+	rs2_full := bs_s2_full.next_after(t0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rs2_short := bs_s2_short.next_after(t0) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rs2_full.unix_seconds() == 1200
+	assert rs2_short.equals_instant(rs2_full)
+	assert rs2_short.offset_minutes() == rs2_full.offset_minutes()
+
+	// 3. Successor lookahead with gap shift matching Rev S1 seed:
+	// T0 at base-275 (-20820 -> +38160), T1 at base+17665 (+38160 -> -73740),
+	// horizon [base, base+10800), '13 * * * *', after base+3070 -> base+5820.
+	mut trs_s1 := []calendar.ZoneTransition{len: 2}
+	defer {
+		unsafe { trs_s1.free() }
+	}
+	trs_s1[0] = calendar.ZoneTransition{
+		utc_sec:        base - 275
+		old_offset_sec: -20820
+		new_offset_sec: 38160
+	}
+	trs_s1[1] = calendar.ZoneTransition{
+		utc_sec:        base + 17665
+		old_offset_sec: 38160
+		new_offset_sec: -73740
+	}
+	mut zs1 := calendar.new_zone_table('Test/SuccS1', '2026a', base - 10000, base + 40000,
+		-20820, trs_s1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zs1.destroy()
+	}
+	mut bs_s1_full := compile('13 * * * *', &zs1, Horizon{
+		from_utc:        base - 10000
+		until_utc:       base + 40000
+		max_transitions: 4
+		max_candidates:  10000
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s1_full.destroy()
+	}
+	mut bs_s1_sub := compile('13 * * * *', &zs1, Horizon{
+		from_utc:        base
+		until_utc:       base + 10800
+		max_transitions: 4
+		max_candidates:  10000
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_s1_sub.destroy()
+	}
+	ts1 := bclock.new_timestamp(base + 3070, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rs1_full := bs_s1_full.next_after(ts1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	rs1_sub := bs_s1_sub.next_after(ts1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert rs1_full.unix_seconds() == base + 5820
+	assert rs1_sub.equals_instant(rs1_full)
+	assert rs1_sub.offset_minutes() == rs1_full.offset_minutes()
+
+	// 4. Tightness regression (Adv N1): non-straddling predecessors before h.from_utc=0
+	// must NOT be spuriously retained due to a distant future transition at 86400.
+	mut trs_tight := []calendar.ZoneTransition{len: 3}
+	defer {
+		unsafe { trs_tight.free() }
+	}
+	trs_tight[0] = calendar.ZoneTransition{
+		utc_sec:        -7000
+		old_offset_sec: 3599 // non-minute historical offset far before h.from_utc
+		new_offset_sec: 0
+	}
+	trs_tight[1] = calendar.ZoneTransition{
+		utc_sec:        -6000
+		old_offset_sec: 0
+		new_offset_sec: 60
+	}
+	trs_tight[2] = calendar.ZoneTransition{
+		utc_sec:        86400
+		old_offset_sec: 60
+		new_offset_sec: -3600
+	}
+	mut zt := calendar.new_zone_table('Test/Tight', '2026a', -10000, 172800, 3599, trs_tight) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		zt.destroy()
+	}
+	mut bs_tight_ok := compile('0 9 * * *', &zt, Horizon{
+		from_utc:        0
+		until_utc:       172800
+		max_transitions: 1
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	bs_tight_ok.destroy()
+}
+
+fn test_first_divergence_invalid_horizon_rejected_before_expiration() {
+	mut rome := build_rome_2026() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		rome.destroy()
+	}
+	start := bclock.parse('2026-06-01T00:00:00Z') or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+
+	// Zero-value Horizon{} must return err_invalid_horizon (not err_zone_expired).
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{}, .shift_forward_and_first_ambiguous,
+		start, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_invalid_horizon
+		errors.destroy_error(err)
+	}
+
+	// Inverted horizon must return err_invalid_horizon.
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{
+		from_utc:        1798761600
+		until_utc:       1767225600
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous, start, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_invalid_horizon
+		errors.destroy_error(err)
+	}
+
+	// Non-positive limits with out-of-horizon `after` must still return err_invalid_horizon.
+	out_ts := bclock.new_timestamp(0, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{
+		from_utc:        1767225600
+		until_utc:       1798761600
+		max_transitions: 0
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous, out_ts, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_invalid_horizon
+		errors.destroy_error(err)
+	}
+
+	// Precedence matches compile(): uninitialized zone beats Horizon{}, insufficient zone
+	// coverage beats expired `after`, and .unset policy beats expired `after`.
+	empty_z := calendar.ZoneTable{}
+	if _ := first_divergence('0 9 * * *', &empty_z, &rome, Horizon{}, .shift_forward_and_first_ambiguous,
+		start, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_uninitialized
+		errors.destroy_error(err)
+	}
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{
+		from_utc:        1767225599
+		until_utc:       1798761600
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous, out_ts, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_invalid_horizon
+		errors.destroy_error(err)
+	}
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{
+		from_utc:        1767225600
+		until_utc:       1798761600
+		max_transitions: 4
+		max_candidates:  400
+	}, .unset, out_ts, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == err_invalid_schedule
+		errors.destroy_error(err)
+	}
+	if _ := first_divergence('0 9 * * *', &rome, &rome, Horizon{
+		from_utc:        1767225600
+		until_utc:       1798761600
+		max_transitions: 4
+		max_candidates:  400
+	}, .shift_forward_and_first_ambiguous, out_ts, 5)
+	{
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_zone_expired
+		errors.destroy_error(err)
+	}
+}
+
+fn test_proleptic_century_leap_and_offset_extremes() {
+	empty := []calendar.ZoneTransition{}
+	mut z_all := calendar.new_zone_table('UTC', 'proleptic', -62167305600, 253402387200,
+		0, empty) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_all.destroy()
+	}
+
+	// 1. Century non-leap 1900: 1896-02-29T14:30:00Z -> skips 1900 -> 1904-02-29T14:30:00Z.
+	mut bs_1900 := compile('30 14 29 2 *', &z_all, Horizon{
+		from_utc:        -2330200000
+		until_utc:       -2050000000
+		max_transitions: 1
+		max_candidates:  3000
+	}, .fixed_offset) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_1900.destroy()
+	}
+	a1896 := bclock.parse('1896-02-29T14:30:00Z') or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	r1904 := bs_1900.next_after(a1896) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	s1904 := r1904.format_rfc3339() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { s1904.free() }
+	}
+	assert s1904 == '1904-02-29T14:30:00Z'
+
+	// 2. Quadricentennial leap 2000: 1996-02-29T14:30:00Z -> hits 2000-02-29T14:30:00Z.
+	mut bs_2000 := compile('30 14 29 2 *', &z_all, Horizon{
+		from_utc:        820454400
+		until_utc:       978307200
+		max_transitions: 1
+		max_candidates:  1600
+	}, .fixed_offset) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_2000.destroy()
+	}
+	a1996 := bclock.parse('1996-02-29T14:30:00Z') or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	r2000 := bs_2000.next_after(a1996) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	s2000 := r2000.format_rfc3339() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { s2000.free() }
+	}
+	assert s2000 == '2000-02-29T14:30:00Z'
+
+	// 3. Proleptic year 0000 is a leap year (0 % 400 == 0) AND -0001-12-31T23:59:59Z -> 0000-01-01T00:00:00Z.
+	mut bs_y0_leap := compile('0 0 29 2 *', &z_all, Horizon{
+		from_utc:        -62167219200
+		until_utc:       -62135596800
+		max_transitions: 1
+		max_candidates:  100
+	}, .fixed_offset) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_y0_leap.destroy()
+	}
+	y0_jan1 := bclock.new_timestamp(-62167219200, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	y0_feb29 := bs_y0_leap.next_after(y0_jan1) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	s_y0_feb29 := y0_feb29.format_rfc3339() or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		unsafe { s_y0_feb29.free() }
+	}
+	assert s_y0_feb29 == '0000-02-29T00:00:00Z'
+
+	mut bs_neg1 := compile('0 0 1 1 *', &z_all, Horizon{
+		from_utc:        -62167305600
+		until_utc:       -62167132800
+		max_transitions: 1
+		max_candidates:  10
+	}, .fixed_offset) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_neg1.destroy()
+	}
+	neg1_last := bclock.new_timestamp(-62167219201, 0, 0, .utc_z, 0, .manual) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	hit_y0 := bs_neg1.next_after(neg1_last) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	assert hit_y0.unix_seconds() == -62167219200
+
+	// 4. Max RFC3339 year boundary (9999-12-31T23:59:00Z) fails closed with err_no_next_run (no overflow).
+	mut bs_y9999 := compile('0 0 * * *', &z_all, Horizon{
+		from_utc:        253402214400
+		until_utc:       253402387200
+		max_transitions: 1
+		max_candidates:  10
+	}, .fixed_offset) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		bs_y9999.destroy()
+	}
+	y9999_end := bclock.parse('9999-12-31T23:59:00Z') or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	if _ := bs_y9999.next_after(y9999_end) {
+		assert false
+	} else {
+		assert errors.code_of(err) == err_no_next_run
+		errors.destroy_error(err)
+	}
+
+	// 5. Negative non-minute offset (-2998s) rejected with err_non_minute_offset, and -86400s rejected with err_invalid_zone.
+	mut z_neg_nonmin := calendar.new_zone_table('Test/NegLMT', '1890a', 0, 86400, -2998,
+		empty) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_neg_nonmin.destroy()
+	}
+	if mut bs := compile('0 9 * * *', &z_neg_nonmin, Horizon{
+		from_utc:        0
+		until_utc:       86400
+		max_transitions: 1
+		max_candidates:  10
+	}, .fixed_offset)
+	{
+		bs.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_non_minute_offset
+		errors.destroy_error(err)
+	}
+
+	mut z_m1440 := calendar.new_zone_table('Test/M1440', '2026a', 0, 86400, -86400, empty) or {
+		errors.destroy_error(err)
+		assert false
+		return
+	}
+	defer {
+		z_m1440.destroy()
+	}
+	if mut bs := compile('0 9 * * *', &z_m1440, Horizon{
+		from_utc:        0
+		until_utc:       86400
+		max_transitions: 1
+		max_candidates:  10
+	}, .fixed_offset)
+	{
+		bs.destroy()
+		assert false
+	} else {
+		assert errors.code_of(err) == calendar.err_invalid_zone
+		errors.destroy_error(err)
+	}
+}

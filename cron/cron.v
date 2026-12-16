@@ -158,62 +158,107 @@ pub fn compile(expr string, zone &calendar.ZoneTable, h Horizon, policy schedule
 		return errors.new_literal(err_policy_mismatch, .invalid_input, 'fixed_offset policy rejected for horizon with dst transitions')
 	}
 
-	// Retain all preceding transitions whose offset jump or overlapping local-time
-	// window can influence civil-time resolution inside [h.from_utc, h.until_utc).
-	// Uses unsigned subtraction on ordered i64 timestamps (prev_tr.utc_sec < h.from_utc)
-	// so extreme horizon endpoints cannot overflow.
+	// Retain preceding transitions whose offset jump or overlapping local-time window
+	// can influence civil-time resolution inside [h.from_utc, h.until_utc), using exact
+	// reachable local-time lower bounds relative to h.from_utc so distant future
+	// transitions do not spuriously pull in non-straddling predecessors.
 	mut slice_start := first_idx
 	if policy != .fixed_offset && first_idx > 0 {
-		mut ctx_min_sec := zone.offset_at_utc(h.from_utc)!
-		mut ctx_max_sec := ctx_min_sec
+		mut min_local_rel := i64(zone.offset_at_utc(h.from_utc)!)
 		for i := first_idx; i < end_idx; i++ {
 			if tr := zone.transition_at(i) {
-				if tr.old_offset_sec < ctx_min_sec {
-					ctx_min_sec = tr.old_offset_sec
+				dt := u64(tr.utc_sec) - u64(h.from_utc)
+				if dt >= max_offset_span_sec {
+					break
 				}
-				if tr.old_offset_sec > ctx_max_sec {
-					ctx_max_sec = tr.old_offset_sec
+				old_rel := i64(dt) + i64(tr.old_offset_sec)
+				if old_rel < min_local_rel {
+					min_local_rel = old_rel
 				}
-				if tr.new_offset_sec < ctx_min_sec {
-					ctx_min_sec = tr.new_offset_sec
-				}
-				if tr.new_offset_sec > ctx_max_sec {
-					ctx_max_sec = tr.new_offset_sec
+				new_rel := i64(dt) + i64(tr.new_offset_sec)
+				if new_rel < min_local_rel {
+					min_local_rel = new_rel
 				}
 			}
 		}
-		for slice_start > 0 {
-			prev_tr := zone.transition_at(slice_start - 1) or { break }
+		for k := first_idx - 1; k >= 0; k-- {
+			prev_tr := zone.transition_at(k) or { break }
 			elapsed := u64(h.from_utc) - u64(prev_tr.utc_sec)
 			if elapsed >= max_offset_span_sec {
 				break
 			}
-			mut cand_min := ctx_min_sec
-			mut cand_max := ctx_max_sec
-			if prev_tr.old_offset_sec < cand_min {
-				cand_min = prev_tr.old_offset_sec
-			}
-			if prev_tr.old_offset_sec > cand_max {
-				cand_max = prev_tr.old_offset_sec
-			}
-			if prev_tr.new_offset_sec < cand_min {
-				cand_min = prev_tr.new_offset_sec
-			}
-			if prev_tr.new_offset_sec > cand_max {
-				cand_max = prev_tr.new_offset_sec
-			}
-			span := u64(i64(cand_max) - i64(cand_min))
-			if elapsed < span {
-				slice_start--
-				ctx_min_sec = cand_min
-				ctx_max_sec = cand_max
+			max_tr_off := if prev_tr.old_offset_sec > prev_tr.new_offset_sec {
+				i64(prev_tr.old_offset_sec)
 			} else {
-				break
+				i64(prev_tr.new_offset_sec)
+			}
+			min_bound := if i64(prev_tr.old_offset_sec) < min_local_rel {
+				i64(prev_tr.old_offset_sec)
+			} else {
+				min_local_rel
+			}
+			diff := max_tr_off - min_bound
+			if diff > 0 && elapsed < u64(diff) {
+				for j := k; j < slice_start; j++ {
+					if tr := zone.transition_at(j) {
+						if i64(tr.old_offset_sec) < min_local_rel {
+							min_local_rel = i64(tr.old_offset_sec)
+						}
+					}
+				}
+				slice_start = k
 			}
 		}
 	}
 
-	slice_count := end_idx - slice_start
+	// For shift-forward DST policies, retain bounded successor transitions at/after
+	// h.until_utc whose post-transition local-time window overlaps a spring-forward gap
+	// that could otherwise shift into [h.from_utc, h.until_utc). Without those successors,
+	// shortening h.until_utc could turn a genuine post-horizon occurrence into a phantom
+	// shifted occurrence inside the horizon.
+	mut slice_end := end_idx
+	zone_tr_count := zone.transition_count()
+	if policy == .shift_forward_and_first_ambiguous && end_idx < zone_tr_count {
+		mut has_gap := false
+		mut max_gap_local_rel := i64(0)
+		for i := slice_start; i < end_idx; i++ {
+			if tr := zone.transition_at(i) {
+				if tr.new_offset_sec > tr.old_offset_sec {
+					dt := u64(h.until_utc) - u64(tr.utc_sec)
+					if dt >= max_offset_span_sec {
+						continue
+					}
+					rel_old := i64(tr.old_offset_sec)
+					rel_new := i64(tr.new_offset_sec) - i64(dt)
+					gap_rel := if rel_old < rel_new { rel_old } else { rel_new }
+					if !has_gap || gap_rel > max_gap_local_rel {
+						has_gap = true
+						max_gap_local_rel = gap_rel
+					}
+				}
+			}
+		}
+		if has_gap {
+			for k := end_idx; k < zone_tr_count; k++ {
+				next_tr := zone.transition_at(k) or { break }
+				ahead := u64(next_tr.utc_sec) - u64(h.until_utc)
+				if ahead >= max_offset_span_sec {
+					break
+				}
+				min_tr_off := if next_tr.old_offset_sec < next_tr.new_offset_sec {
+					i64(next_tr.old_offset_sec)
+				} else {
+					i64(next_tr.new_offset_sec)
+				}
+				diff := max_gap_local_rel - min_tr_off
+				if diff > 0 && ahead < u64(diff) {
+					slice_end = k + 1
+				}
+			}
+		}
+	}
+
+	slice_count := slice_end - slice_start
 	if slice_count > h.max_transitions {
 		return errors.new_literal(err_limit_exceeded, .limit_exceeded, 'retained zone transitions exceed max_transitions')
 	}
@@ -404,10 +449,6 @@ pub fn first_divergence(expr string, a &calendar.ZoneTable, b &calendar.ZoneTabl
 	if !after.is_valid() {
 		return errors.new_literal(err_invalid_input, .invalid_input, 'invalid after timestamp')
 	}
-	after_utc := after.unix_seconds()
-	if after_utc < h.from_utc || after_utc >= h.until_utc {
-		return errors.new_literal(calendar.err_zone_expired, .not_found, 'after timestamp outside horizon')
-	}
 	mut sched_a := compile(expr, a, h, policy)!
 	defer {
 		sched_a.destroy()
@@ -415,6 +456,10 @@ pub fn first_divergence(expr string, a &calendar.ZoneTable, b &calendar.ZoneTabl
 	mut sched_b := compile(expr, b, h, policy)!
 	defer {
 		sched_b.destroy()
+	}
+	after_utc := after.unix_seconds()
+	if after_utc < h.from_utc || after_utc >= h.until_utc {
+		return errors.new_literal(calendar.err_zone_expired, .not_found, 'after timestamp outside horizon')
 	}
 	st_a := sched_a.state
 	st_b := sched_b.state
