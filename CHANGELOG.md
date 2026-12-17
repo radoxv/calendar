@@ -2,8 +2,7 @@
 
 User-visible changes, newest release first.
 
-## [Unreleased]
-
+## 0.1.1
 ### Fixed
 
 - `calendar.cron`: `compile` now computes exact reachable local-time lower bounds across the full `max_offset_span_sec` predecessor lookback (without breaking early on intermediate non-straddling transitions or spuriously retaining distant predecessors) and retains bounded successor transitions past `until_utc` (counted toward `h.max_transitions`) for `.shift_forward_and_first_ambiguous` so shortening a horizon cannot emit phantom gap-shifted runs; `first_divergence` now compiles both editions before testing `after` against `[from_utc, until_utc)` so error precedence matches `compile`.

@@ -5,7 +5,7 @@
 module calendar
 
 // Library version (must match v.mod).
-pub const version = '0.1.0'
+pub const version = '0.1.1'
 
 // Local stable error codes for root module calendar (262000..262099).
 pub const err_invalid_zone = 262001
