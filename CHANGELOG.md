@@ -4,9 +4,11 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+## 0.2.0
+
 ### Added
 
-- `calendar.rrule` (`rrule/rrule.v`, error codes `262201..262207`): strict, fail-closed RFC 5545 monthly recurrence rule parser (`FREQ=MONTHLY`, `INTERVAL`, `COUNT`, `BYMONTHDAY`), validated `CivilDate` and single-owner `-gc none` `ExDateSet` (`VALUE=DATE-TIME` instants and `VALUE=DATE` civil dates), and horizon-bounded `BoundRule` (`compile`, `compile_with_exdates`, `first`, `next_after`, idempotent `destroy`) bound to `calendar.ZoneTable` and explicit `tasks.schedule.DstPolicy`. Silently ignores nonexistent calendar dates per RFC 5545 Section 3.3.10 (verified on `31 Jan -> 31 Mar -> 31 May` across `Europe/Rome` DST, leap vs non-leap `BYMONTHDAY=29`, and century `2100`), keeps cron shift-forward policy cleanly separated from calendar nonexistence, enforces `[from_utc, until_utc)` and `max_candidates` without returning unconfirmed provisional matches, and ships full unit/law suites plus `.drift/contracts/calendar-rrule.toml` (12 cases, awaiting owner approval).
+- `calendar.rrule` (`rrule/rrule.v`, error codes `262201..262207`): strict, fail-closed RFC 5545 monthly recurrence rule parser (`FREQ=MONTHLY`, `INTERVAL`, `COUNT`, `BYMONTHDAY`), validated `CivilDate` and single-owner `-gc none` `ExDateSet` (`VALUE=DATE-TIME` instants and `VALUE=DATE` civil dates), and horizon-bounded `BoundRule` (`compile`, `compile_with_exdates`, `first`, `next_after`, idempotent `destroy`) bound to `calendar.ZoneTable` and explicit `tasks.schedule.DstPolicy`. Silently ignores nonexistent calendar dates per RFC 5545 Section 3.3.10 (verified on `31 Jan -> 31 Mar -> 31 May` across `Europe/Rome` DST, leap vs non-leap `BYMONTHDAY=29`, and century `2100`), keeps cron shift-forward policy cleanly separated from calendar nonexistence, enforces `[from_utc, until_utc)` and `max_candidates` without returning unconfirmed provisional matches, and ships full unit/law suites plus `.drift/contracts/calendar-rrule.toml` (12 cases, 68 mutants killed, owner-approved).
 - Documentation, example, and packaging coverage for `calendar.rrule` (`docs/modules/rrule.md`, `examples/basic/main.v`, `tools/check_imports.py`, `Makefile` `ext-probe` / `fmt` / `vet`, and `v.mod` / `calendar.v` prepared for `0.2.0`).
 
 ### Changed
