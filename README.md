@@ -180,6 +180,8 @@ make vet               # reject any v vet diagnostic
 make test              # run native unit/law suites + example (GC default)
 make test-tools        # run Python unittest suite for tools/compile_zone.py
 make lsan              # run suites + example under -gc none + ASan/LSan/UBSan
+make tsan              # run concurrent suites under -gc none + GCC ThreadSanitizer
+make check-ci          # full local verification gate + ThreadSanitizer
 make lint              # run vlint against vlint.toml
 make drift-check       # validate .drift/ config, profile, and 3 contracts
 make drift-gate        # run bridge suite + contract mutants + drift gate

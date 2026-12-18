@@ -1225,3 +1225,99 @@ fn test_defensive_boundaries_rtz1_metadata_and_rfc3339_in_zone() {
 	}
 	assert rendered_p == '2026-07-01T11:59:00.123+23:59'
 }
+
+struct CalendarTsanArg {
+mut:
+	zone_ptr  voidptr = unsafe { nil }
+	worker_id int
+	ok        bool
+}
+
+fn calendar_tsan_worker(raw voidptr) bool {
+	mut arg := unsafe { &CalendarTsanArg(raw) }
+	zone := unsafe { &ZoneTable(arg.zone_ptr) }
+	for i := 0; i < 32; i++ {
+		utc := i64(1774745980) + i64((arg.worker_id * 17 + i) * 3600)
+		off := zone.offset_at_utc(utc) or {
+			errors.destroy_error(err)
+			return false
+		}
+		if off != 3600 && off != 7200 {
+			return false
+		}
+		ts := bclock.new_timestamp(utc, 0, 0, .utc_z, 0, .manual) or {
+			errors.destroy_error(err)
+			return false
+		}
+		off_ts := zone.offset_at(ts) or {
+			errors.destroy_error(err)
+			return false
+		}
+		if off_ts != off {
+			return false
+		}
+		loc := zone.in_zone(ts) or {
+			errors.destroy_error(err)
+			return false
+		}
+		if !loc.equals_instant(ts) {
+			return false
+		}
+	}
+	arg.ok = true
+	return true
+}
+
+fn test_concurrent_zone_table_reads_tsan() {
+	mut rome_bytes := copy_rome_fixture()
+	defer {
+		unsafe { rome_bytes.free() }
+	}
+	dig := kbytes.sha256(rome_bytes)
+	mut dig_slice := []u8{len: 32, cap: 32}
+	defer {
+		unsafe { dig_slice.free() }
+	}
+	for i in 0 .. 32 {
+		dig_slice[i] = dig[i]
+	}
+	mut rome := &ZoneTable{}
+	unsafe {
+		*rome = open_zone_table(rome_bytes, dig_slice, 4) or {
+			free(rome)
+			errors.destroy_error(err)
+			assert false
+			return
+		}
+	}
+	defer {
+		rome.destroy()
+		unsafe { free(rome) }
+	}
+	worker_count := 4
+	mut args := []CalendarTsanArg{len: worker_count, cap: worker_count}
+	defer {
+		unsafe { args.free() }
+	}
+	for i := 0; i < worker_count; i++ {
+		args[i] = CalendarTsanArg{
+			zone_ptr:  voidptr(rome)
+			worker_id: i
+		}
+	}
+	mut threads := []thread bool{cap: worker_count}
+	for i := 0; i < worker_count; i++ {
+		threads << spawn calendar_tsan_worker(voidptr(unsafe { &args[i] }))
+	}
+	mut results := threads.wait()
+	defer {
+		unsafe {
+			threads.free()
+			results.free()
+		}
+	}
+	assert results.len == worker_count
+	for i := 0; i < worker_count; i++ {
+		assert results[i] && args[i].ok
+	}
+}
