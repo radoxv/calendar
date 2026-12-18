@@ -32,7 +32,7 @@ source archive).
 ## Public API
 
 ```v
-pub const version = '0.1.1'
+pub const version = '0.2.0'
 pub const min_offset_sec = i32(-86400)
 pub const max_offset_sec = i32(86400)
 pub const min_horizon_utc = min_i64 + i64(86400)

@@ -243,7 +243,7 @@ fn copy_lord_howe_fixture() []u8 {
 }
 
 fn test_version_constant() {
-	assert version == '0.1.1'
+	assert version == '0.2.0'
 }
 
 fn test_zero_value_zone_table_fail_closed() {

@@ -1,0 +1,162 @@
+drift = "0.3"
+id = "calendar-rrule"
+intent = "Verify strict RFC 5545 monthly RRULE parsing, fail-closed rejection of unsupported parts and conflicts, nonexistent calendar date skipping (31 Jan -> 31 Mar -> 31 May) separated from DST policy, EXDATE exclusion sets with explicit -gc none ownership, leap/non-leap and century-2100 handling, 2026 Rome and Lord Howe DST oracles, half-open Horizon enforcement, and max_candidates search bounding without provisional best leaks in calendar.rrule."
+
+[use]
+profile = "calendar-api@1"
+
+[scope]
+surface = "calendar.rrule"
+writes = []
+reads = []
+indirect = "none"
+
+[bind]
+code = ["rrule/**"]
+
+[cases.rrule-parse-valid-and-normalized]
+at = ["unit"]
+writes = []
+when.operation = "rrule_parse_valid"
+when.text_arg = "BYMONTHDAY=31,+09,15,15;COUNT=5;INTERVAL=2;FREQ=MONTHLY"
+then.ok = true
+then.error_code = ""
+then.int_output = 2
+then.int_secondary = 5
+then.text_output = "9,15,31"
+then.bool_output = true
+
+[cases.rrule-parse-unsupported-parts-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rrule_parse_unsupported"
+when.text_arg = "FREQ=MONTHLY;BYDAY=MO"
+then.ok = false
+then.error_code = "262202"
+then.category = "unsupported"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-parse-invalid-and-conflicts-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rrule_parse_invalid"
+when.text_arg = "FREQ=MONTHLY;COUNT=3;UNTIL=20261231T000000Z"
+then.ok = false
+then.error_code = "262201"
+then.category = "invalid_input"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-uninitialized-and-policy-mismatch-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rrule_uninit_policy"
+then.ok = false
+then.error_code = "262207"
+then.category = "invalid_input"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-non-minute-offset-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rrule_non_minute_offset"
+when.int_input = 2998
+then.ok = false
+then.error_code = "262008"
+then.category = "invalid_input"
+then.bool_output = true
+
+[cases.rrule-jan31-skips-feb-to-mar31-rome-dst]
+at = ["unit"]
+writes = []
+when.operation = "rrule_jan31_mar31_rome"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=31"
+when.text_extra = "2026-01-31T09:00:00+01:00"
+then.ok = true
+then.error_code = ""
+then.int_output = 1774940400
+then.int_secondary = 120
+then.text_output = "2026-03-31T09:00:00+02:00"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-exdate-skips-mar31-to-may31-and-count]
+at = ["unit"]
+writes = []
+when.operation = "rrule_exdate_mar31_may31"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=31"
+when.text_extra = "2026-01-31T09:00:00+01:00"
+then.ok = true
+then.error_code = ""
+then.int_output = 1780210800
+then.int_secondary = 120
+then.text_output = "2026-05-31T09:00:00+02:00"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-leap-vs-non-leap-and-century-2100]
+at = ["unit"]
+writes = []
+when.operation = "rrule_leap_and_century"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=29"
+when.text_extra = "2096-02-29T14:30:00Z"
+then.ok = true
+then.error_code = ""
+then.text_output = "2104-02-29T14:30:00Z"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-rome-2026-spring-gap-and-fall-ambiguous]
+at = ["unit"]
+writes = []
+when.operation = "rrule_rome_dst"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=29"
+when.text_extra = "2026-01-29T02:30:00+01:00"
+then.ok = true
+then.error_code = ""
+then.int_output = 1774747800
+then.int_secondary = 1792888200
+then.text_output = "2026-03-29T03:30:00+02:00"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-lord-howe-2026-30min-spring-gap]
+at = ["unit"]
+writes = []
+when.operation = "rrule_lord_howe_dst"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=4"
+when.text_extra = "2026-09-04T02:15:00+10:30"
+then.ok = true
+then.error_code = ""
+then.int_output = 1791042300
+then.int_secondary = 660
+then.text_output = "2026-10-04T02:45:00+11:00"
+then.bool_output = true
+
+[cases.rrule-horizon-half-open-and-until-utc-rejected]
+at = ["unit"]
+writes = []
+when.operation = "rrule_horizon_boundaries"
+when.int_input = 1767225600
+when.int_arg = 1774940400
+then.ok = false
+then.error_code = "262002"
+then.category = "not_found"
+then.bool_output = true
+then.bool_secondary = true
+
+[cases.rrule-max-candidates-one-and-no-provisional-best]
+at = ["unit"]
+writes = []
+when.operation = "rrule_max_candidates"
+when.text_arg = "FREQ=MONTHLY;BYMONTHDAY=31"
+when.text_extra = "2026-01-31T09:00:00+01:00"
+when.int_limit = 1
+then.ok = false
+then.error_code = "262205"
+then.category = "limit_exceeded"
+then.int_output = 1774807200
+then.bool_output = true
+then.bool_secondary = true

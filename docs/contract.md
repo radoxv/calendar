@@ -2,7 +2,7 @@
 
 DRIFT schema 0.3 is the authoritative behaviour contract layer for
 `radoxv/calendar`. Configuration lives in `.drift/config.toml`, the typed domain
-profile in `.drift/profiles/calendar-api@1.toml`, and 2 per-surface contracts in
+profile in `.drift/profiles/calendar-api@1.toml`, and 3 per-surface contracts in
 `.drift/contracts/calendar-*.toml`. README and `docs/` explain design intent;
 owner-approved DRIFT contracts define verified behaviour.
 
@@ -12,9 +12,10 @@ owner-approved DRIFT contracts define verified behaviour.
 |---|---|---|---|
 | `calendar-core` | `calendar` | `calendar.v`, `zone.v`, `format.v`, `calendar_test.v`, `calendar_laws_test.v` | 10 |
 | `calendar-cron` | `calendar.cron` | `cron/**` | 12 |
+| `calendar-rrule` | `calendar.rrule` | `rrule/**` | 12 |
 
-Code ownership globs are strictly disjoint across the two contracts (2 contracts
-/ 22 cases total).
+Code ownership globs are strictly disjoint across the three contracts (3
+contracts / 34 cases total).
 
 ## Assurance Rules
 

@@ -13,6 +13,9 @@ All modules support both V's default GC and manual memory management under
 | `calendar.cron.Horizon` | Plain value struct | None | Immutable value |
 | `calendar.cron.BoundSchedule` | Single-owner opaque handle (`&BoundScheduleState` owning `tasks.schedule.Schedule` copied at `compile()` time) | Call `s.destroy()` once (idempotent) | Safe for concurrent `next_after()` reads until `destroy()` |
 | `calendar.cron.DivergenceReport` | Plain value struct (zero heap pointers) | None | Immutable value |
+| `calendar.rrule.CivilDate` / `Horizon` / `Rule` | Plain value structs (zero heap pointers) | None | Immutable value |
+| `calendar.rrule.ExDateSet` | Single-owner opaque handle (`&ExDateSetState` owning sorted `instant_secs []i64`, `civil_days []i64`) | Call `e.destroy()` once (idempotent) | Safe for concurrent read-only queries until `destroy()` |
+| `calendar.rrule.BoundRule` | Single-owner opaque handle (`&BoundRuleState` owning copied transitions and EXDATE arrays) | Call `r.destroy()` once (idempotent) | Safe for concurrent `first()` / `next_after()` reads until `destroy()` |
 
 ## Returned Buffers & Views
 
@@ -22,19 +25,24 @@ All modules support both V's default GC and manual memory management under
   - `ZoneTable.encode() ![]u8`: caller owns the returned `[]u8` (`unsafe { blob.free() }`).
   - `calendar.digest_hex(d) string`: caller owns the returned 64-byte string
     (`unsafe { hex.free() }`).
+  - `rrule.Rule.bymonthdays() []int`: caller owns the returned `[]int` when
+    `len > 0` (`unsafe { days.free() }`).
   - Returned `IError` values: release via `errors.destroy_error(err)`.
 - **Input slices:** `new_zone_table(..., transitions)` clones `transitions`;
   `open_zone_table(data, expected_digest, ...)` copies needed metadata and
   transitions; `cron.compile(..., zone, ...)` copies horizon transitions into
-  `BoundSchedule`. Callers always retain ownership of input slices and may
-  destroy `ZoneTable` immediately after `cron.compile` succeeds.
+  `BoundSchedule`; `rrule.new_exdate_set(instants, civil_dates)` copies and
+  sorts exclusions into `ExDateSet`; `rrule.compile` / `compile_with_exdates`
+  copy horizon transitions and EXDATE sets into `BoundRule`. Callers always
+  retain ownership of input slices and may destroy `ZoneTable` and `ExDateSet`
+  immediately after compilation succeeds.
 
 ## V 0.5.3 `-gc none` Compiler Notes
 
 - **Opaque `&*State` handles (`vlang/v#33697`):** `ZoneTable` (whose state
-  contains `digest [32]u8`) and `BoundSchedule` wrap their fields in private
-  `&ZoneTableState` / `&BoundScheduleState` pointers so V 0.5.3 does not
-  heap-promote stack values via `memdup` when `&z` or `destroy()` is used.
+  contains `digest [32]u8`), `BoundSchedule`, `ExDateSet`, and `BoundRule` wrap
+  their fields in private `&*State` pointers so V 0.5.3 does not heap-promote
+  stack values via `memdup` when `&x` or `destroy()` is used.
 - **Narrow Result unwraps beside `defer` (`vlang/v#33658`):** `offset_at_utc`
   and `offset_at` return `!i32`. Under V 0.5.3 `-gc none`, avoid unwrapping
   `!i32` with `!` or `or { ... return }` directly inside a function that also
