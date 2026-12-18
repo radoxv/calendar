@@ -12,9 +12,10 @@ verified `calendar.ZoneTable` over an explicit half-open `Horizon`
 `[from_utc, until_utc)` with fail-closed transition caps, bounded search
 budgets, explicit `DstPolicy`, and two-edition `first_divergence` comparison.
 
-> **Deferred to `v0.2.0`:** RFC 5545 recurrence rules (`calendar.rrule`,
-> including the `31 Jan -> 31 Mar` monthly recurrence test) are explicitly
-> scheduled for `v0.2.0` and are not part of the `v0.1.0` surface.
+> **RFC 5545 recurrences:** Monthly recurrence rules (`FREQ=MONTHLY`,
+> `INTERVAL`, `COUNT`, `BYMONTHDAY`, `EXDATE`) live in the sibling submodule
+> [`calendar.rrule`](rrule.md) so RFC 5545 nonexistent-date skipping stays
+> cleanly separated from cron scheduling.
 
 ## Error Codes
 

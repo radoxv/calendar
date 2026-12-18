@@ -19,11 +19,11 @@ signing keys.
 phase (`--phase release`). Neither establishes trusted CI provenance or
 independent black-box acceptance by itself.
 
-Local verification covers both production modules and the offline TZif compiler:
-- `make check-imports` (strict DAG: `calendar` -> `base` + `kernels`; `calendar.cron` -> + `tasks.schedule`)
+Local verification covers all three production modules and the offline TZif compiler:
+- `make check-imports` (strict DAG: `calendar` -> `base` + `kernels`; `calendar.cron` and `calendar.rrule` -> + `tasks.schedule`)
 - `make check-docs` (version parity, links, module doc coverage, Quick Start compile-check)
 - `make ext-probe` (isolated external `VMODULES` consumer compile + execution under GC and `-gc none` + LSan)
 - `make fmt`, `make vet`, `make test`, `make test-tools` (all V unit/law suites, example, and Python TZif compiler tests)
 - `make lsan` (0 leaks under `-gc none` + GCC ASan/LSan/UBSan across all tests and examples)
-- `make lint` (`vlint` schema v2 with 72 active semantic rules, `gc_none = true`, 0 errors and warnings)
-- `make bridge-provenance`, `make drift-check`, and `make drift-gate` (2 contracts / 22 verified cases with fresh contract mutants, `2/2 green` once owner-approved).
+- `make lint` (`vlint` schema v2 with 74 active semantic rules, `gc_none = true`, 0 errors and warnings)
+- `make bridge-provenance`, `make drift-check`, and `make drift-gate` (3 contracts / 34 verified cases with fresh contract mutants, `3/3 green` once owner-approved).

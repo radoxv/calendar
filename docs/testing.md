@@ -9,17 +9,17 @@ Windows compile checks, and owner-controlled DRIFT contract gates.
 
 | Command | Scope | Pass criterion |
 |---|---|---|
-| `make check-imports` (`python3 tools/check_imports.py`) | Production `.v` files across `calendar`, `calendar.cron`, and `examples/` | 0 cycles, root `calendar` imports only `base.errors`/`base.clock`/`kernels.bytes`, `calendar.cron` adds only `calendar`/`tasks.schedule`, 0 forbidden imports (`drift_v`, etc.) |
+| `make check-imports` (`python3 tools/check_imports.py`) | Production `.v` files across `calendar`, `calendar.cron`, `calendar.rrule`, and `examples/` | 0 cycles, root `calendar` imports only `base.errors`/`base.clock`/`kernels.bytes`, `calendar.cron` and `calendar.rrule` add only `calendar`/`tasks.schedule`, 0 forbidden imports (`drift_v`, etc.) |
 | `make check-docs` | Version parity, Markdown links, DRIFT counts, module docs, and README Quick Start | Documentation checks pass and Quick Start compiles under `-W -gc none -check` |
-| `make ext-probe` | Isolated external `/tmp` consumer importing `calendar` and `calendar.cron` | Compiles and **executes** cleanly under both default GC and `-gc none` + ASan/LSan/UBSan (`0` leaks) |
-| `make fmt` | Root `*.v`, `cron/`, `examples/` | 0 formatting diffs (`v fmt -verify`) |
-| `make vet` | Root `*.v`, `cron/`, `examples/` | 0 diagnostics (empty stdout/stderr) |
+| `make ext-probe` | Isolated external `/tmp` consumer importing `calendar`, `calendar.cron`, and `calendar.rrule` | Compiles and **executes** cleanly under both default GC and `-gc none` + ASan/LSan/UBSan (`0` leaks) |
+| `make fmt` | Root `*.v`, `cron/`, `rrule/`, `examples/` | 0 formatting diffs (`v fmt -verify`) |
+| `make vet` | Root `*.v`, `cron/`, `rrule/`, `examples/` | 0 diagnostics (empty stdout/stderr) |
 | `make test` (`python3 tools/test.py`) | Every `*_test.v` + `examples/**/main.v` (GC default) | All unit, boundary, negative, and law suites pass; example exits 0 |
 | `make test-tools` | `tools/test_compile_zone.py` | Synthetic v2/v3 TZif fixtures (RFC 8536/9636 structural/footer/leap-second rejection + Gregorian arithmetic oracles) + system `/usr/share/zoneinfo` sampled `--verify-zoneinfo` cross-checks pass |
 | `make lsan` | Every `*_test.v` and `examples/*/main.v` compiled under `-gc none` + GCC ASan/LSan/UBSan | **0 leaks** (`LSAN_OPTIONS=exitcode=23`), 0 ASan/UBSan/UAF/OOB findings |
-| `make lint` | `vlint` schema v2 config and 72 semantic rules (`gc_none = true`, `v_version = "0.5.3"`) | 0 errors and **0 warnings** |
-| `make drift-check` | `.drift/` config, profile, and 2 contracts | Schema/vocab/binding checks pass cleanly |
-| `make drift-gate` | Local DRIFT pilot (`bridge-provenance` + `tools/drift/tests/` + fresh contract mutants) | All 22 cases `verified` and all contract mutants `killed` (green once owner-approved) |
+| `make lint` | `vlint` schema v2 config and 74 semantic rules (`gc_none = true`, `v_version = "0.5.3"`) | 0 errors and **0 warnings** |
+| `make drift-check` | `.drift/` config, profile, and 3 contracts | Schema/vocab/binding checks pass cleanly |
+| `make drift-gate` | Local DRIFT pilot (`bridge-provenance` + `tools/drift/tests/` + fresh contract mutants) | All 34 cases `verified` and all contract mutants `killed` (green once owner-approved) |
 | `make bridge-provenance` | `tools/drift/bridges/drift_v/PROVENANCE.sha256` | All vendored bridge SHA-256 digests match |
 
 ## Key Oracles & Test Categories

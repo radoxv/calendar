@@ -1,8 +1,9 @@
 # Mathematical Laws & Invariants — `radoxv/calendar`
 
-Both production modules carry dedicated law suites (`calendar_laws_test.v` and
-`cron/cron_laws_test.v`) validating algebraic and oracle-equivalence properties
-under both default GC and `-gc none` ASan/LSan/UBSan.
+All three production modules carry dedicated law suites (`calendar_laws_test.v`,
+`cron/cron_laws_test.v`, and `rrule/rrule_laws_test.v`) validating algebraic and
+oracle-equivalence properties under both default GC and `-gc none`
+ASan/LSan/UBSan.
 
 ## Root `calendar` Laws (`calendar_laws_test.v`)
 
@@ -47,3 +48,23 @@ under both default GC and `-gc none` ASan/LSan/UBSan.
      `ba = first_divergence(expr, b, a, ...)` report identical `status` and
      `divergence_index`, with `ab.a_timestamp == ba.b_timestamp` and
      `ab.b_timestamp == ba.a_timestamp`.
+
+## `calendar.rrule` Laws (`rrule/rrule_laws_test.v`)
+
+1. **Strict UTC monotonicity, horizon containment, and `ZoneTable` offset parity:**
+   `first()` followed by repeated `next_after` produces a strictly increasing
+   sequence `dtstart <= t_0 < t_1 < ... < t_k < until_utc` where every `t_i`
+   agrees with `zone.offset_at_utc(t_i)`, terminating with `err_zone_expired`
+   or `err_exhausted`.
+2. **Independent Gregorian + `ZoneTable` oracle equivalence across DST:**
+   Across `Europe/Rome` (60-minute DST) and `Australia/Lord_Howe` (30-minute
+   DST) under `.skip_nonexistent_and_first_ambiguous`, `BoundRule` matches an
+   independent `ZoneTable.offset_at_utc` civil-date oracle on every occurrence.
+3. **Sub-horizon restriction consistency:**
+   For any sub-horizon `[a, b) ⊆ [from_utc, until_utc)` containing `dtstart`,
+   every occurrence emitted inside `[a, b)` matches the full-horizon rule in
+   both exact UTC instant and display offset.
+4. **`EXDATE` exact set-difference algebra & `BYMONTHDAY` invariance:**
+   `BYMONTHDAY` permutations and duplicates (`15,31` vs `31,15,31,+15`) emit
+   identical sequences, and adding any subset `S` to `ExDateSet` removes `S`
+   and only `S` from the emitted series (`RecurrenceSet = RRULE \ EXDATE`).

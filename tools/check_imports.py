@@ -17,6 +17,7 @@ VMOD_NAME = re.compile(r"^\s*name:\s*'([^']+)'", re.M)
 # Strict per-module allowed runtime imports for radoxv/calendar:
 # - Root `calendar`: base.errors, base.clock, kernels.bytes only (ZERO dependency on tasks)
 # - Submodule `calendar.cron`: calendar, base.errors, base.clock, tasks.schedule only
+# - Submodule `calendar.rrule`: calendar, base.errors, base.clock, tasks.schedule only
 # - Strictly acyclic internal DAG, zero drift_v or unapproved modules
 ALLOWED_RUNTIME_IMPORTS = {
     'calendar': {
@@ -30,11 +31,18 @@ ALLOWED_RUNTIME_IMPORTS = {
         'base.clock',
         'tasks.schedule',
     },
+    'calendar.rrule': {
+        'calendar',
+        'base.errors',
+        'base.clock',
+        'tasks.schedule',
+    },
 }
 
 ALLOWED_ENTRYPOINT_IMPORTS = {
     'calendar',
     'calendar.cron',
+    'calendar.rrule',
     'base.errors',
     'base.clock',
     'kernels.bytes',
@@ -140,7 +148,7 @@ def scan(root: Path):
         visit(n)
 
     return {
-        'scope': 'direct local source imports with strict calendar (base+kernels) / calendar.cron (+tasks.schedule) DAG enforcement',
+        'scope': 'direct local source imports with strict calendar (base+kernels) / calendar.cron & calendar.rrule (+tasks.schedule) DAG enforcement',
         'modules': sorted(modules),
         'runtime_import_candidates': sorted(edges),
         'entrypoint_import_candidates': sorted(entrypoints),

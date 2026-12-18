@@ -4,6 +4,7 @@ import base.clock as bclock
 import base.errors
 import calendar
 import calendar.cron
+import calendar.rrule
 
 fn run() ! {
 	// 2026 Europe/Rome transitions:
@@ -102,6 +103,50 @@ fn run() ! {
 		start, 30)!
 	assert diff.status == .diverged
 	assert diff.divergence_index == 5
+
+	// 4. RFC 5545 monthly recurrence (calendar.rrule):
+	//    2026-01-31 -> skips nonexistent Feb 31 -> 2026-03-31 (+02:00 after Rome DST);
+	//    excluding 2026-03-31 via EXDATE skips Apr 31 -> 2026-05-31 (+02:00).
+	rh := rrule.Horizon{
+		from_utc:        from_utc
+		until_utc:       until_utc
+		max_transitions: 8
+		max_candidates:  64
+	}
+	dtstart := bclock.parse('2026-01-31T09:00:00+01:00')!
+	mut monthly := rrule.compile('FREQ=MONTHLY;BYMONTHDAY=31', dtstart, &verified, rh,
+		.shift_forward_and_first_ambiguous)!
+	defer {
+		monthly.destroy()
+	}
+	mar31 := monthly.next_after(dtstart)!
+	mar31_str := mar31.format_rfc3339()!
+	defer {
+		unsafe { mar31_str.free() }
+	}
+	assert mar31_str == '2026-03-31T09:00:00+02:00'
+
+	empty_insts := []bclock.Timestamp{}
+	mut ex_dates := []rrule.CivilDate{len: 1}
+	defer {
+		unsafe { ex_dates.free() }
+	}
+	ex_dates[0] = rrule.parse_civil_date('2026-03-31')!
+	mut ex := rrule.new_exdate_set(empty_insts, ex_dates)!
+	defer {
+		ex.destroy()
+	}
+	mut monthly_ex := rrule.compile_with_exdates('FREQ=MONTHLY;BYMONTHDAY=31', dtstart,
+		&ex, &verified, rh, .shift_forward_and_first_ambiguous)!
+	defer {
+		monthly_ex.destroy()
+	}
+	may31 := monthly_ex.next_after(dtstart)!
+	may31_str := may31.format_rfc3339()!
+	defer {
+		unsafe { may31_str.free() }
+	}
+	assert may31_str == '2026-05-31T09:00:00+02:00'
 
 	hex := calendar.digest_hex(dig)
 	defer {

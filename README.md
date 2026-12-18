@@ -11,12 +11,14 @@ for V (`V 0.5.3`).
 - **No ambient OS timezone state:** `ZoneTable` loads deterministic, SHA-256
   verified `RTZ1` binary payloads compiled offline from RFC 8536 TZif files
   (`tools/compile_zone.py`) and serves `O(log T)` UTC offset queries.
-- **Fail-closed horizons & DST policies:** `calendar.cron` rejects zero/unset
-  inputs, non-minute offsets, timestamps or candidates at or past `until_utc`,
-  and unbounded cron scans via explicit `Horizon` limits.
+- **Fail-closed horizons, DST policies & RFC 5545 recurrences:** `calendar.cron`
+  and `calendar.rrule` reject zero/unset inputs, non-minute offsets, timestamps
+  or candidates at or past `until_utc`, and unbounded scans via explicit
+  `Horizon` limits; `calendar.rrule` ignores nonexistent calendar dates per RFC
+  5545 while keeping DST wall-time policies cleanly separated.
 - **GC and `-gc none`:** root `calendar` depends only on `base` and `kernels`;
-  `calendar.cron` adds `tasks.schedule`; Linux CI verifies 0 leaks under
-  ASan/LSan/UBSan.
+  `calendar.cron` and `calendar.rrule` add `tasks.schedule`; Linux CI verifies
+  0 leaks under ASan/LSan/UBSan.
 
 ## Installation
 
@@ -129,8 +131,9 @@ fn main() {
 ```
 
 See [`examples/basic/main.v`](examples/basic/main.v) for spring-forward gap
-shifting, fall-back ambiguous occurrence selection, and two-edition divergence
-detection (verified leak-free with `make lsan`).
+shifting, fall-back ambiguous occurrence selection, two-edition divergence
+detection, and RFC 5545 monthly recurrence (`31 Jan -> 31 Mar` + `EXDATE`)
+(verified leak-free with `make lsan`).
 
 ## Modules
 
@@ -138,14 +141,13 @@ detection (verified leak-free with `make lsan`).
 | :--- | :--- | :--- |
 | [Calendar](docs/modules/calendar.md) | `import calendar` | SHA-256 verified `ZoneTable`, `ZoneTransition`, canonical `RTZ1` codec, `O(log T)` `offset_at_utc`, `in_zone` |
 | [Cron](docs/modules/cron.md) | `import calendar.cron` | `Horizon`, `BoundSchedule`, `compile`, bounded `next_after`, two-edition `first_divergence` |
+| [RRule](docs/modules/rrule.md) | `import calendar.rrule` | Strict RFC 5545 monthly `Rule`, `ExDateSet`, `BoundRule`, horizon-bounded `first`/`next_after` with nonexistent-date skipping and explicit DST policy |
 
 Offline TZif compilation lives in [`tools/compile_zone.py`](tools/compile_zone.py)
 in the repository `tools/` directory (separate from the V runtime source archive
 produced by `make package`; Python 3 standard library only, POSIX non-leap
 RFC 8536 / RFC 9636 TZif v2/v3/v4, optional sampled `--verify-zoneinfo`
-cross-check). RFC 5545 recurrence rules (`calendar.rrule`, including the
-`31 Jan -> 31 Mar` monthly recurrence proof) are explicitly scheduled for
-`v0.2.0`.
+cross-check).
 
 ## Documentation
 
@@ -157,7 +159,7 @@ cross-check). RFC 5545 recurrence rules (`calendar.rrule`, including the
 
 Pins live in [`.v-version`](.v-version), [`tools/v-commit`](tools/v-commit),
 [`vlint.toml`](vlint.toml), [`tools/drift/cli-version`](tools/drift/cli-version),
-and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (2 contracts / 22
+and [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (3 contracts / 34
 cases). Install `base`, `memory`, `collections`, `kernels`, and `tasks` in
 `~/.vmodules` or as sibling checkouts.
 
@@ -170,7 +172,7 @@ make package                                  # reproducible source archive and 
 <summary>Individual verification targets</summary>
 
 ```sh
-make check-imports     # enforce acyclic DAG (root: base+kernels; cron: +tasks.schedule)
+make check-imports     # enforce acyclic DAG (root: base+kernels; cron/rrule: +tasks.schedule)
 make check-docs        # version parity, Markdown links, DRIFT counts, Quick Start check
 make ext-probe         # isolated external VMODULES consumer build (GC default and -gc none LSan)
 make fmt               # check V formatting
@@ -179,7 +181,7 @@ make test              # run native unit/law suites + example (GC default)
 make test-tools        # run Python unittest suite for tools/compile_zone.py
 make lsan              # run suites + example under -gc none + ASan/LSan/UBSan
 make lint              # run vlint against vlint.toml
-make drift-check       # validate .drift/ config, profile, and 2 contracts
+make drift-check       # validate .drift/ config, profile, and 3 contracts
 make drift-gate        # run bridge suite + contract mutants + drift gate
 make bridge-provenance # verify SHA-256 digests of vendored tools/drift/bridges/drift_v
 ```
