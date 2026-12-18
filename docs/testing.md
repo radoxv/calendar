@@ -47,3 +47,8 @@ Windows compile checks, and owner-controlled DRIFT contract gates.
    `ZoneTable` carrying `digest [32]u8` across Result returns, error paths,
    file-backed temp round-trip (`os.temp_dir()` + `${os.path_separator}`), and
    idempotent `destroy()`.
+
+## ThreadSanitizer (`make tsan` / `make check-ci`)
+
+- `make tsan` compiles and executes `calendar_test.v cron/cron_test.v rrule/rrule_test.v` under `-gc none -cc gcc -fsanitize=thread` (with `setarch "$(uname -m)" -R` and `TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1`) exercising concurrent `spawn` workers with `0` data races.
+- `make check-ci` runs `make check` followed by `make tsan` (matching Linux CI `run_tsan: true`).
