@@ -178,3 +178,47 @@ pub struct BoundRule { ... } // owns copied transitions & EXDATEs; independent o
    `cand_utc >= until_utc` (including `cand_utc == until_utc`), or terminal
    `COUNT` occurrence landing at or past `until_utc` (even if also present in
    `EXDATE`) fails closed with `calendar.err_zone_expired` (`262002`).
+
+## `COUNT` Sizing & Measured Enumeration Cost
+
+Because `BoundRule` is immutable and concurrent-safe without mutable cursor
+state, `next_after(after)` on a `COUNT`-bounded rule restarts candidate
+accounting from `dtstart` so exact `COUNT` limits (excluding nonexistent
+calendar dates and skipped DST gaps, before `EXDATE` subtraction) are preserved
+under arbitrary callers.
+
+### Sizing `Horizon.max_candidates` for `COUNT` rules
+
+Every `(month, day)` candidate probe at or after `dtstart`'s local civil time
+(including nonexistent dates such as Feb 31) consumes one unit of
+`max_candidates`. For a monthly rule with interval `I` and `D` active days in
+`BYMONTHDAY` (where `D = 1` when omitted), enumerating up to the `k`-th
+occurrence after `M` elapsed months from `dtstart` requires:
+
+```text
+max_candidates >= (M / I + 1) * D + 2
+```
+
+Notice that for long-lived `COUNT` series, the probe count grows linearly with
+elapsed months from `dtstart`. Size `max_candidates` for the full intended
+lifetime of the rule (not just a single step) to avoid late `err_limit_exceeded`
+(`262205`) rejections as the series ages. For unbounded rules (no `COUNT`),
+`next_after` jumps directly to the candidate month in `O(1)` and requires only
+a small constant budget.
+
+### Measured enumeration cost (`-prod -gc none -cc gcc`)
+
+Full enumeration from `first()` through `err_exhausted` on `UTC` (`fixed_offset`,
+`2000-01-31T09:00:00Z`, 1,600-year horizon, Linux x86_64, V 0.5.3):
+
+| Rule | Occurrences (`N`) | Horizon span | Total time | Avg / step | Notes |
+|---|---:|---|---:|---:|---|
+| `FREQ=MONTHLY;BYMONTHDAY=15;COUNT=100` | 100 | 8.3 years | 0.453 ms | 4.53 µs | Negligible for typical civil schedules |
+| `FREQ=MONTHLY;BYMONTHDAY=15;COUNT=1000` | 1,000 | 83.3 years | 58.37 ms | 58.37 µs | Quadratic rescan from `dtstart` |
+| `FREQ=MONTHLY;BYMONTHDAY=31;COUNT=1000` | 1,000 | ~143 years | 65.11 ms | 65.11 µs | Skips nonexistent 31st dates |
+| `FREQ=MONTHLY;BYMONTHDAY=15;COUNT=10000` | 10,000 | 833.3 years | 5,029.2 ms | 502.9 µs | Exceeds realistic civil DST tables |
+| `FREQ=MONTHLY;BYMONTHDAY=15` (no `COUNT`) | 1,203 | 100 years | 0.358 ms | 0.30 µs | `O(1)` jump per step |
+
+A stateful cursor API remains intentionally deferred until a real consumer
+needs multi-thousand-occurrence `COUNT` enumeration inside a verified civil
+horizon.
