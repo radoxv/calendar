@@ -4,6 +4,8 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
+- Add a fail-closed Linux CI gate requiring 85% line coverage per instrumented library source file.
+
 - **Tooling:** enable all 96 `gc-none-v053` lint rules, pin DRIFT CLI `0.19.0`, and update shared CI and release workflows to `v1.0.11`, using the shared vlint pin.
 
 
