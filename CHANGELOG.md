@@ -4,7 +4,7 @@ User-visible changes, newest release first.
 
 ## [Unreleased]
 
-- **Tooling:** enable all 96 `gc-none-v053` lint rules, pin DRIFT CLI `0.19.0`, and update shared CI and release workflows to `v1.0.10`.
+- **Tooling:** enable all 96 `gc-none-v053` lint rules, pin DRIFT CLI `0.19.0`, and update shared CI and release workflows to `v1.0.11`, using the shared vlint pin.
 
 
 - **Tooling (`vlint.toml`):** enable `vlint 0.3.6` rules `mem-spawn-stack-addr-leak = "error"` (`vlang/v#35004`) and `mem-uninit-voidptr-hazard = "warn"` (76/76 rules).
